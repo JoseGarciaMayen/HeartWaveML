@@ -41,33 +41,70 @@ def _forward_batch(
     device: torch.device,
     *,
     dual_input: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if dual_input:
-        x_sig, x_tab, y = batch[:3]
+        x_sig, x_tab, y = batch
+        y_dev = y.to(device, non_blocking=True)
         logits = model(
             x_sig.to(device, non_blocking=True),
             x_tab.to(device, non_blocking=True),
         )
-        return logits, y.to(device, non_blocking=True), None, None
+        return logits, y_dev, y_dev
 
     x = batch[0].to(device, non_blocking=True)
     y_center = batch[1].to(device, non_blocking=True)
-    y_seq = batch[2].to(device, non_blocking=True) if len(batch) >= 3 else None
-    sw = batch[3].to(device, non_blocking=True) if len(batch) >= 4 else None
-    logits = model(x)
-    return logits, y_center, y_seq, sw
+    y_target = batch[2].to(device, non_blocking=True) if len(batch) >= 3 else y_center
+    return model(x), y_center, y_target
 
 
-def _compute_batch_loss(
-    loss_fn,
-    logits: torch.Tensor,
-    y_center: torch.Tensor,
-    y_seq: torch.Tensor | None,
-    sw: torch.Tensor | None,
-) -> torch.Tensor:
-    if y_seq is not None:
-        return loss_fn(logits, y_seq, sw) if sw is not None else loss_fn(logits, y_seq)
-    return loss_fn(logits, y_center)
+def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
+    f1_per = f1_score(y_true, y_pred, average=None, labels=[0, 1, 2], zero_division=0)
+    return {
+        "f1_macro": float(
+            f1_score(y_true, y_pred, average="macro", labels=[0, 1, 2], zero_division=0)
+        ),
+        "f1_N": float(f1_per[0]),
+        "f1_S": float(f1_per[1]),
+        "f1_V": float(f1_per[2]),
+        "accuracy": float(accuracy_score(y_true, y_pred)),
+    }
+
+
+def _collect_predictions(
+    model: nn.Module,
+    loader: DataLoader,
+    device: str | torch.device,
+    *,
+    center_idx: int | None = None,
+    dual_input: bool = False,
+    loss_fn=None,
+) -> tuple[np.ndarray, np.ndarray, float | None]:
+    target_device = resolve_device(device)
+    model.eval()
+    logits_chunks: list[np.ndarray] = []
+    y_chunks: list[np.ndarray] = []
+    total_loss = 0.0
+    total_samples = 0
+
+    with torch.inference_mode():
+        for batch in loader:
+            logits, y_eval, y_target = _forward_batch(
+                model, batch, target_device, dual_input=dual_input
+            )
+            if loss_fn is not None:
+                loss = loss_fn(logits, y_target)
+                batch_size = int(y_eval.size(0))
+                total_loss += float(loss.item()) * batch_size
+                total_samples += batch_size
+
+            eval_logits = (
+                logits[:, center_idx, :] if (not dual_input and center_idx is not None) else logits
+            )
+            logits_chunks.append(eval_logits.detach().cpu().numpy())
+            y_chunks.append(y_eval.detach().cpu().numpy())
+
+    avg_loss = (total_loss / max(total_samples, 1)) if loss_fn is not None else None
+    return np.concatenate(logits_chunks, axis=0), np.concatenate(y_chunks, axis=0), avg_loss
 
 
 def train_one_epoch(
@@ -87,16 +124,16 @@ def train_one_epoch(
 
     for batch in loader:
         optimizer.zero_grad(set_to_none=True)
-        logits, y_center, y_seq, sw = _forward_batch(
+        logits, y_eval, y_target = _forward_batch(
             model, batch, target_device, dual_input=dual_input
         )
-        loss = _compute_batch_loss(loss_fn, logits, y_center, y_seq, sw)
+        loss = loss_fn(logits, y_target)
         loss.backward()
         if grad_clip is not None:
             nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
         optimizer.step()
 
-        batch_size = int(y_center.size(0))
+        batch_size = int(y_eval.size(0))
         total_loss += float(loss.item()) * batch_size
         total_samples += batch_size
 
@@ -111,22 +148,15 @@ def predict_logits(
     center_idx: int | None = None,
     dual_input: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    target_device = resolve_device(device)
-    model.eval()
-    logits_chunks: list[np.ndarray] = []
-    y_chunks: list[np.ndarray] = []
-
-    with torch.inference_mode():
-        for batch in loader:
-            logits, y_center, _, _ = _forward_batch(
-                model, batch, target_device, dual_input=dual_input
-            )
-            if not dual_input and center_idx is not None:
-                logits = logits[:, center_idx, :]
-            logits_chunks.append(logits.detach().cpu().numpy())
-            y_chunks.append(y_center.detach().cpu().numpy())
-
-    return np.concatenate(logits_chunks, axis=0), np.concatenate(y_chunks, axis=0)
+    logits, y_true, _ = _collect_predictions(
+        model,
+        loader,
+        device,
+        center_idx=center_idx,
+        dual_input=dual_input,
+        loss_fn=None,
+    )
+    return logits, y_true
 
 
 def evaluate_loader(
@@ -138,46 +168,17 @@ def evaluate_loader(
     dual_input: bool = False,
     loss_fn=None,
 ) -> dict[str, float]:
-    target_device = resolve_device(device)
-    model.eval()
-    logits_chunks: list[np.ndarray] = []
-    y_chunks: list[np.ndarray] = []
-    total_loss = 0.0
-    total_samples = 0
-
-    with torch.inference_mode():
-        for batch in loader:
-            logits, y_center, y_seq, sw = _forward_batch(
-                model, batch, target_device, dual_input=dual_input
-            )
-            if loss_fn is not None:
-                loss = _compute_batch_loss(loss_fn, logits, y_center, y_seq, sw)
-                batch_size = int(y_center.size(0))
-                total_loss += float(loss.item()) * batch_size
-                total_samples += batch_size
-
-            eval_logits = (
-                logits[:, center_idx, :] if (not dual_input and center_idx is not None) else logits
-            )
-            logits_chunks.append(eval_logits.detach().cpu().numpy())
-            y_chunks.append(y_center.detach().cpu().numpy())
-
-    all_logits = np.concatenate(logits_chunks, axis=0)
-    y_true = np.concatenate(y_chunks, axis=0)
-    y_pred = np.argmax(all_logits, axis=1)
-
-    f1_per = f1_score(y_true, y_pred, average=None, labels=[0, 1, 2], zero_division=0)
-    metrics: dict[str, float] = {
-        "f1_macro": float(
-            f1_score(y_true, y_pred, average="macro", labels=[0, 1, 2], zero_division=0)
-        ),
-        "f1_N": float(f1_per[0]),
-        "f1_S": float(f1_per[1]),
-        "f1_V": float(f1_per[2]),
-        "accuracy": float(accuracy_score(y_true, y_pred)),
-    }
-    if loss_fn is not None:
-        metrics["val_loss"] = total_loss / max(total_samples, 1)
+    all_logits, y_true, avg_loss = _collect_predictions(
+        model,
+        loader,
+        device,
+        center_idx=center_idx,
+        dual_input=dual_input,
+        loss_fn=loss_fn,
+    )
+    metrics = compute_metrics(y_true, np.argmax(all_logits, axis=1))
+    if avg_loss is not None:
+        metrics["val_loss"] = avg_loss
     return metrics
 
 

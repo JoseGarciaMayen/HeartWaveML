@@ -11,6 +11,7 @@ from src.models.datasets import (
     make_dataloader,
 )
 from src.models.engine import (
+    compute_metrics,
     evaluate_loader,
     fit,
     load_checkpoint,
@@ -175,3 +176,15 @@ def test_seed_everything_reproducibility():
     assert np.array_equal(a_np, b_np)
     for pa, pb in zip(a_m.parameters(), b_m.parameters(), strict=True):
         assert torch.equal(pa, pb)
+
+
+def test_compute_metrics():
+    y_true = np.array([0, 0, 1, 1, 2, 2], dtype=np.int64)
+    y_pred = np.array([0, 0, 1, 0, 2, 2], dtype=np.int64)
+    metrics = compute_metrics(y_true, y_pred)
+    assert set(metrics.keys()) == {"f1_macro", "f1_N", "f1_S", "f1_V", "accuracy"}
+    assert metrics["f1_N"] == pytest.approx(4 / 5)
+    assert metrics["f1_S"] == pytest.approx(2 / 3)
+    assert metrics["f1_V"] == pytest.approx(1.0)
+    assert metrics["f1_macro"] == pytest.approx((4 / 5 + 2 / 3 + 1.0) / 3)
+    assert metrics["accuracy"] == pytest.approx(5 / 6)
