@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 
 from src.models.engine import load_checkpoint, save_checkpoint
-from src.models.losses import weighted_sequence_cross_entropy
+from src.models.losses import SequenceCrossEntropyLoss
 from src.models.tcn import TCN, TCNBlock
 
 
@@ -43,7 +43,6 @@ def test_tcn_eval_determinism_and_gradient_flow():
     model = TCN(n_features=46, filters=16, kernel_size=3, num_blocks=3, dropout=0.3)
     x = torch.randn(4, 45, 46)
     y_seq = torch.randint(0, 3, (4, 45))
-    sw = torch.ones(4, 45)
 
     model.eval()
     with torch.inference_mode():
@@ -53,7 +52,7 @@ def test_tcn_eval_determinism_and_gradient_flow():
 
     model.train()
     logits = model(x)
-    loss = weighted_sequence_cross_entropy(logits, y_seq, sample_weights=sw)
+    loss = SequenceCrossEntropyLoss()(logits, y_seq)
     loss.backward()
 
     for name, param in model.named_parameters():

@@ -6,8 +6,8 @@ import torch.nn as nn
 
 from src.models.losses import (
     FocalLoss,
+    SequenceCrossEntropyLoss,
     class_weights_tensor,
-    weighted_sequence_cross_entropy,
 )
 from src.utils import get_class_weights
 
@@ -23,7 +23,7 @@ def test_focal_loss_gamma_zero_matches_cross_entropy_2d_and_3d():
         nn.CrossEntropyLoss()(logits_2d, target_2d),
         atol=1e-6,
     )
-    # FocalLoss reduces by batch mean (matching Keras class_weight), not weight.sum().
+    # FocalLoss reduces by batch mean, not weight.sum().
     weighted_ce_mean = nn.CrossEntropyLoss(weight=weight, reduction="none")(
         logits_2d, target_2d
     ).mean()
@@ -75,23 +75,26 @@ def test_focal_loss_reduction_none_shape_and_weight_buffer():
     assert "weight" in criterion.state_dict()
 
 
-def test_weighted_sequence_cross_entropy_manual_match_and_grad():
+def test_sequence_cross_entropy_loss_matches_ce_and_supports_smoothing():
     torch.manual_seed(1)
     logits = torch.randn(4, 6, 3, requires_grad=True)
     target_seq = torch.randint(0, 3, (4, 6))
-    sw = torch.rand(4, 6)
+    weight = torch.tensor([0.5, 4.0, 1.5], dtype=torch.float32)
 
-    loss = weighted_sequence_cross_entropy(logits, target_seq, sample_weights=sw)
-    manual = (
-        nn.CrossEntropyLoss(reduction="none")(logits.reshape(-1, 3), target_seq.reshape(-1)).view(
-            4, 6
-        )
-        * sw
-    ).mean()
+    criterion = SequenceCrossEntropyLoss(weight=weight)
+    loss = criterion(logits, target_seq)
+    manual = nn.CrossEntropyLoss(weight=weight)(logits.reshape(-1, 3), target_seq.reshape(-1))
     assert torch.allclose(loss, manual, atol=1e-6)
+    assert "weight" in dict(criterion.named_buffers())
     loss.backward()
     assert logits.grad is not None
     assert torch.isfinite(logits.grad).all()
+
+    smooth_loss = SequenceCrossEntropyLoss(weight=weight, label_smoothing=0.1)(
+        logits.detach(), target_seq
+    )
+    assert torch.isfinite(smooth_loss)
+    assert not torch.allclose(loss.detach(), smooth_loss)
 
 
 def test_class_weights_tensor_matches_get_class_weights():

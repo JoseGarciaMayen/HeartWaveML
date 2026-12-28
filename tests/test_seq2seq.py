@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from src.models.engine import load_checkpoint, save_checkpoint
-from src.models.losses import weighted_sequence_cross_entropy
+from src.models.losses import SequenceCrossEntropyLoss
 from src.models.seq2seq import Seq2SeqBiLSTM
 
 
@@ -38,7 +38,6 @@ def test_seq2seq_eval_determinism_and_gradient_flow():
     )
     x = torch.randn(4, 45, 46)
     y_seq = torch.randint(0, 3, (4, 45))
-    sw = torch.ones(4, 45)
 
     model.eval()
     with torch.inference_mode():
@@ -48,7 +47,7 @@ def test_seq2seq_eval_determinism_and_gradient_flow():
 
     model.train()
     logits = model(x)
-    loss = weighted_sequence_cross_entropy(logits, y_seq, sample_weights=sw)
+    loss = SequenceCrossEntropyLoss()(logits, y_seq)
     loss.backward()
 
     for name, param in model.named_parameters():

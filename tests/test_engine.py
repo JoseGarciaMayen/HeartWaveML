@@ -19,7 +19,7 @@ from src.models.engine import (
 )
 from src.models.losses import (
     FocalLoss,
-    weighted_sequence_cross_entropy,
+    SequenceCrossEntropyLoss,
 )
 
 
@@ -55,9 +55,8 @@ def test_fit_sequence_checkpoint_roundtrip(tmp_path):
     X[y_center == 0, :, 0] += 3.0
     X[y_center == 1, :, 1] += 3.0
     X[y_center == 2, :, 2] += 3.0
-    sw = np.ones((24, 5), dtype=np.float32)
 
-    ds = EcgWindowDataset(X, y_center, y_seq=y_seq, sample_weights=sw)
+    ds = EcgWindowDataset(X, y_center, y_seq=y_seq)
     train_dl = make_dataloader(ds, batch_size=8, shuffle=True, seed=7, pin_memory=False)
     val_dl = make_dataloader(ds, batch_size=8, shuffle=False, pin_memory=False)
 
@@ -71,7 +70,7 @@ def test_fit_sequence_checkpoint_roundtrip(tmp_path):
         train_dl,
         val_dl,
         optimizer,
-        weighted_sequence_cross_entropy,
+        SequenceCrossEntropyLoss(),
         epochs=6,
         device="cpu",
         center_idx=2,
@@ -150,7 +149,7 @@ def test_early_stopping_stops_after_patience():
         dl,
         dl,
         optimizer,
-        weighted_sequence_cross_entropy,
+        SequenceCrossEntropyLoss(),
         epochs=10,
         device="cpu",
         center_idx=2,

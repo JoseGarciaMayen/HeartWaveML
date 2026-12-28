@@ -7,8 +7,6 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from src.utils import get_class_weights
-
 
 class EcgWindowDataset(Dataset):
     """Dataset of ECG beat context windows with shape (N, W, F)."""
@@ -18,7 +16,6 @@ class EcgWindowDataset(Dataset):
         X,
         y_center,
         y_seq=None,
-        sample_weights=None,
     ) -> None:
         self.X = torch.as_tensor(X, dtype=torch.float32)
         self.y_center = torch.as_tensor(y_center, dtype=torch.long)
@@ -42,43 +39,15 @@ class EcgWindowDataset(Dataset):
         else:
             self.y_seq = None
 
-        if sample_weights is not None:
-            self.sample_weights: torch.Tensor | None = torch.as_tensor(
-                sample_weights, dtype=torch.float32
-            )
-            if tuple(self.sample_weights.shape) != expected_seq_shape:
-                raise ValueError(
-                    f"Expected sample_weights to have shape {expected_seq_shape}, "
-                    f"got {tuple(self.sample_weights.shape)}"
-                )
-        else:
-            self.sample_weights = None
-
     @classmethod
-    def from_npy(
-        cls,
-        seq_dir: str | Path,
-        split: str,
-        *,
-        with_sample_weights: bool = False,
-        class_weights: dict[int, float] | None = None,
-    ) -> EcgWindowDataset:
+    def from_npy(cls, seq_dir: str | Path, split: str) -> EcgWindowDataset:
         root = Path(seq_dir)
         X = np.load(root / f"{split}_X.npy")
         y_center = np.load(root / f"{split}_y.npy")
 
         y_seq_path = root / f"{split}_y_seq.npy"
         y_seq = np.load(y_seq_path) if y_seq_path.exists() else None
-
-        sample_weights = None
-        if with_sample_weights:
-            if y_seq is None:
-                raise FileNotFoundError(f"with_sample_weights=True requires {y_seq_path} to exist.")
-            cw = class_weights if class_weights is not None else get_class_weights(y_center)
-            w_flat = np.array([cw[int(c)] for c in y_center], dtype=np.float32)
-            sample_weights = np.tile(w_flat[:, None], (1, y_seq.shape[1]))
-
-        return cls(X, y_center, y_seq=y_seq, sample_weights=sample_weights)
+        return cls(X, y_center, y_seq=y_seq)
 
     def __len__(self) -> int:
         return len(self.X)
@@ -86,9 +55,7 @@ class EcgWindowDataset(Dataset):
     def __getitem__(self, idx: int):
         if self.y_seq is None:
             return self.X[idx], self.y_center[idx]
-        if self.sample_weights is None:
-            return self.X[idx], self.y_center[idx], self.y_seq[idx]
-        return self.X[idx], self.y_center[idx], self.y_seq[idx], self.sample_weights[idx]
+        return self.X[idx], self.y_center[idx], self.y_seq[idx]
 
 
 class BeatDataset(Dataset):

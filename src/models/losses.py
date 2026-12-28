@@ -60,19 +60,25 @@ class FocalLoss(nn.Module):
         return loss.mean()
 
 
-def weighted_sequence_cross_entropy(
-    logits: torch.Tensor,
-    target_seq: torch.Tensor,
-    sample_weights: torch.Tensor | None = None,
-    class_weights: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """Cross-entropy over (B, W, C) sequence logits weighted per (B, W) position."""
-    per_pos = F.cross_entropy(
-        logits.reshape(-1, logits.size(-1)),
-        target_seq.reshape(-1).long(),
-        weight=class_weights,
-        reduction="none",
-    ).view_as(target_seq)
-    if sample_weights is not None:
-        return (per_pos * sample_weights.to(per_pos.dtype)).mean()
-    return per_pos.mean()
+class SequenceCrossEntropyLoss(nn.Module):
+    """Cross-entropy over (B, C) or (B, W, C) logits with classes last."""
+
+    def __init__(
+        self,
+        weight: torch.Tensor | list[float] | None = None,
+        label_smoothing: float = 0.0,
+    ) -> None:
+        super().__init__()
+        self.label_smoothing = float(label_smoothing)
+        if weight is not None:
+            self.register_buffer("weight", torch.as_tensor(weight, dtype=torch.float32))
+        else:
+            self.weight = None
+
+    def forward(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        return F.cross_entropy(
+            logits.reshape(-1, logits.size(-1)),
+            target.reshape(-1).long(),
+            weight=self.weight,
+            label_smoothing=self.label_smoothing,
+        )

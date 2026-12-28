@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-import pytest
 import torch
 
 from src.models.datasets import (
@@ -10,7 +9,6 @@ from src.models.datasets import (
     EcgWindowDataset,
     make_dataloader,
 )
-from src.utils import get_class_weights
 
 
 def test_ecg_window_dataset_variants():
@@ -18,7 +16,6 @@ def test_ecg_window_dataset_variants():
     X = rng.standard_normal((10, 7, 4)).astype(np.float32)
     y_center = np.array([0, 0, 1, 2, 0, 1, 0, 2, 0, 0], dtype=np.int64)
     y_seq = rng.integers(0, 3, size=(10, 7), dtype=np.int64)
-    sw = np.ones((10, 7), dtype=np.float32)
 
     ds_base = EcgWindowDataset(X, y_center)
     assert len(ds_base) == 10
@@ -29,13 +26,10 @@ def test_ecg_window_dataset_variants():
     ds_seq = EcgWindowDataset(X, y_center, y_seq=y_seq)
     xb, yb, ysb = ds_seq[1]
     assert ysb.shape == (7,) and ysb.dtype == torch.long
-
-    ds_sw = EcgWindowDataset(X, y_center, y_seq=y_seq, sample_weights=sw)
-    xb, yb, ysb, swb = ds_sw[2]
-    assert swb.shape == (7,) and swb.dtype == torch.float32
+    assert len(ds_seq[1]) == 3
 
 
-def test_ecg_window_dataset_from_npy_builds_sample_weights(tmp_path):
+def test_ecg_window_dataset_from_npy_with_y_seq(tmp_path):
     rng = np.random.default_rng(1)
     X = rng.standard_normal((12, 5, 3)).astype(np.float32)
     y_center = np.array([0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 2, 2], dtype=np.int64)
@@ -45,14 +39,11 @@ def test_ecg_window_dataset_from_npy_builds_sample_weights(tmp_path):
     np.save(tmp_path / "train_y.npy", y_center)
     np.save(tmp_path / "train_y_seq.npy", y_seq)
 
-    ds = EcgWindowDataset.from_npy(tmp_path, "train", with_sample_weights=True)
-    cw = get_class_weights(y_center)
-    expected_sw = np.tile(
-        np.array([cw[int(c)] for c in y_center], dtype=np.float32)[:, None],
-        (1, y_seq.shape[1]),
-    )
-    assert ds.sample_weights is not None
-    assert np.allclose(ds.sample_weights.numpy(), expected_sw)
+    ds = EcgWindowDataset.from_npy(tmp_path, "train")
+    xb, yb, ysb = ds[0]
+    assert xb.shape == (5, 3)
+    assert yb.item() == int(y_center[0])
+    assert np.array_equal(ysb.numpy(), y_seq[0])
 
 
 def test_ecg_window_dataset_from_npy_without_y_seq(tmp_path):
@@ -63,8 +54,6 @@ def test_ecg_window_dataset_from_npy_without_y_seq(tmp_path):
 
     ds = EcgWindowDataset.from_npy(tmp_path, "val")
     assert len(ds[0]) == 2
-    with pytest.raises(FileNotFoundError):
-        EcgWindowDataset.from_npy(tmp_path, "val", with_sample_weights=True)
 
 
 def test_beat_dataset_and_from_csv(tmp_path):

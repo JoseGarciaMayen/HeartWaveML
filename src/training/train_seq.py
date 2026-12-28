@@ -10,7 +10,7 @@ import torch.nn as nn
 from src.models.datasets import EcgWindowDataset, make_dataloader
 from src.models.engine import evaluate_loader, fit, resolve_device, seed_everything
 from src.models.factory import build_model
-from src.models.losses import weighted_sequence_cross_entropy
+from src.models.losses import SequenceCrossEntropyLoss, class_weights_tensor
 
 DEFAULT_SEQ_DIR = "data/processed/seq"
 DEFAULT_CANDIDATES_DIR = "src/saved_models/candidates"
@@ -169,8 +169,8 @@ def train_sequence_model(
     target_device = resolve_device(device)
     pin_memory = target_device.type == "cuda"
 
-    train_ds = EcgWindowDataset.from_npy(seq_dir, "train", with_sample_weights=True)
-    val_ds = EcgWindowDataset.from_npy(seq_dir, "cv", with_sample_weights=True)
+    train_ds = EcgWindowDataset.from_npy(seq_dir, "train")
+    val_ds = EcgWindowDataset.from_npy(seq_dir, "cv")
 
     train_loader = make_dataloader(
         train_ds,
@@ -197,6 +197,9 @@ def train_sequence_model(
         else Path(DEFAULT_CANDIDATES_DIR) / DEFAULT_CHECKPOINT_NAMES[model_type]
     )
 
+    cw = class_weights_tensor(train_ds.y_center, device=target_device)
+    loss_fn = SequenceCrossEntropyLoss(weight=cw)
+
     if verbose:
         print(f"Training {model_type} on {target_device} (seed={seed}) with config: {cfg}")
 
@@ -205,7 +208,7 @@ def train_sequence_model(
         train_loader,
         val_loader,
         optimizer,
-        weighted_sequence_cross_entropy,
+        loss_fn,
         epochs=int(cfg["epochs"]),
         device=target_device,
         center_idx=center_idx,
@@ -219,7 +222,7 @@ def train_sequence_model(
 
     test_metrics: dict[str, float] | None = None
     if eval_test and (Path(seq_dir) / "test_X.npy").exists():
-        test_ds = EcgWindowDataset.from_npy(seq_dir, "test", with_sample_weights=False)
+        test_ds = EcgWindowDataset.from_npy(seq_dir, "test")
         test_loader = make_dataloader(
             test_ds,
             batch_size=512,
