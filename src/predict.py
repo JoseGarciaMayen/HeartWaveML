@@ -19,7 +19,7 @@ def predict_record(
 ) -> list[int]:
     """Classifies every beat of an ordered ECG recording."""
     X = preprocess_record(beats)
-    keras_model = _cached_model(model)
-    logits = keras_model.predict(X, batch_size=512, verbose=0)
+    loaded_model = _cached_model(model)
+    logits = loaded_model.predict(X, batch_size=512, verbose=0)
     y_pred = np.argmax(logits[:, CENTER_IDX, :], axis=1)
     return y_pred.astype(int).tolist()
