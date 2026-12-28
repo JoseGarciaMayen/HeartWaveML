@@ -37,7 +37,8 @@ stages:
     cmd: python -m src.evaluate
     deps:
       - data/processed/feat/mitbih_test_features.csv
-      - src/saved_models/modelCNNMLP.keras
-      - src/saved_models/modelSeq2Seq.keras
-      - src/saved_models/modelTransformer.keras
+      - src/saved_models/modelCNNMLP.pt
+      - src/saved_models/modelSeq2Seq.pt
+      - src/saved_models/modelTransformer.pt
+      - src/saved_models/modelTCN.pt
       - src/evaluate.py

@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/JoseGarciaMayen/HeartWaveML/actions/workflows/main.yml/badge.svg)](https://github.com/JoseGarciaMayen/HeartWaveML/actions/workflows/main.yml)
 [![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![TensorFlow](https://img.shields.io/badge/TensorFlow-2.x-orange.svg)](https://tensorflow.org/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.x-ee4c2c.svg)](https://pytorch.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Kaggle](https://img.shields.io/badge/📊-Kaggle_Notebook-blue.svg)](https://www.kaggle.com/code/josegarciamayen/heartwaveml)
 
@@ -78,7 +78,7 @@ than an intra-patient split.
 ## Features
 - Data **preprocessing** and **feature extraction** from raw ECG signals.
 
-- **Tuning and training** of several sequence models (Seq2Seq BiLSTM, **Transformer**, TCN) and a CNN-MLP baseline using **TensorFlow**.
+- **Training** of several sequence models (Seq2Seq BiLSTM, **Transformer**, TCN) and a CNN-MLP baseline using **PyTorch**.
 
 - Model **evaluation** using appropriate metrics for multiclass classification.
 
@@ -122,9 +122,9 @@ pip install -r requirements-dev.txt
 # 1. generate datasets with the patient-wise split
 python -m src.data.generate_data --mode deterministic
 python -m src.data.generate_sequences
-# 2. start ClearML, then tune + train
-python -m src.pipeline tune transformer
+# 2. train a model (or tune + train xgb with ClearML)
 python -m src.pipeline train transformer
+python -m src.training.train_seq --model transformer
 ```
 Then serve the API with:
 ```bash
@@ -161,13 +161,12 @@ remote-bridge shell \
 ```
 
 Inside the shell, use the same modules as in local execution. Remote Bridge configures the Kaggle
-runtime, mounts the dataset, enables the GPU and loads ClearML secrets before importing TensorFlow:
+runtime, mounts the dataset, enables the GPU and loads ClearML secrets before running PyTorch:
 
 ```bash
 python -m src.tuning.tune_xgb
 python -m src.training.train_xgb
-python -m src.tuning.tune_transformer
-python -m src.training.train_transformer
+python -m src.training.train_seq --model transformer
 ```
 
 Remote Bridge detects the available accelerator before starting the project and reports
@@ -179,14 +178,10 @@ Kaggle Secrets or `CLEARML_API_HOST`, `CLEARML_API_ACCESS_KEY`, `CLEARML_API_SEC
 `CLEARML_WEB_HOST`; the credentials are never synced or printed. Results and the best Optuna
 parameters can be pulled into `remote-bridge/`.
 
-#### CPU training performance
+#### Device configuration
 
-Local runs remain CPU-only by default. Remote Bridge sets the generic `PROJECT_DEVICE=cuda`
-contract, which HeartWaveML maps to GPU configuration. Two things speed up CPU runs without
-changing results:
-
-- **XLA (`jit_compile=True`)**: instead of running each op eagerly, TensorFlow/XLA compiles the model into an optimized graph adapted to the host CPU before running it. Enabled on every `model.compile()` call in `src/training/` and `src/tuning/`.
-- **Thread pinning**: `configure_tf_threads()` (`src/config.py`) sets TF's intra/inter-op thread pools from `config.yaml` → `hardware`. Leave `intra_op_threads: null` to auto-detect via `os.cpu_count()`, or set an explicit number to cap it.
+PyTorch automatically selects CUDA when available and falls back to CPU. Remote Bridge exports
+`REMOTE_BRIDGE_ACCELERATOR` and maps it to `PROJECT_DEVICE` (`cuda`, `tpu`, or `cpu`).
 
 ## Project Structure
 ```
@@ -205,18 +200,19 @@ HeartWaveML/
 │   │   ├── generate_sequences.py # Builds (N, W, 46) windows for Seq2Seq/Transformer/TCN
 │   │   ├── features.py           # 36 morphological + 10 RR/HRV features
 │   │   └── splitter.py           # Inter-patient DS1/DS2 split (de Chazal)
-│   ├── training/                 # Training logic (trainer.py + one train_*.py per model)
-│   ├── tuning/                   # Hyperparameter tuning (tuner.py + one tune_*.py per model)
+│   ├── models/                   # PyTorch architectures, datasets, losses, engine, factory
+│   ├── training/                 # Training scripts (train_seq.py, train_cnn_mlp.py, train_xgb.py)
+│   ├── tuning/                   # Hyperparameter tuning (tuner.py + tune_xgb.py)
 │   ├── pipelines/
 │   │   └── model_pipeline.py     # ClearML PipelineController (multi-machine tuning)
 │   ├── saved_models/             # Trained models (tracked in DVC)
 │   ├── api.py                    # API to serve the model
-│   ├── config.py                 # Loads config.yaml, thread pinning
+│   ├── config.py                 # Loads config.yaml
 │   ├── evaluate.py               # Model evaluation
 │   ├── pipeline.py               # Local CLI for tune/train/evaluate
 │   ├── predict.py                # Run predictions on new data
 │   ├── preprocessing.py          # Data preprocessing functions
-│   └── utils.py                  # Helper functions (losses, class weights, Telegram)
+│   └── utils.py                  # Helper functions (filters, class weights, Telegram)
 ├── tests/                        # pytest suite (invariants, API, predict)
 ├── web/
 │   └── index.html                # Web interface
