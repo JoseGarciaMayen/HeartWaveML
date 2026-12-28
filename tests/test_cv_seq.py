@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+
+from src.data.splitter import DS1_RECORDS, DS2_RECORDS
+from src.training.cv_seq import METRIC_KEYS, run_sequence_cv
+
+
+def _write_synthetic_interim_csv(path, n_features: int = 8) -> int:
+    rng = np.random.default_rng(12)
+    ds1_recs = sorted(DS1_RECORDS)[:6]
+    ds2_rec = sorted(DS2_RECORDS)[0]
+
+    rows: list[dict] = []
+    ds1_total = 0
+    for rec in ds1_recs:
+        for i in range(18):
+            row = {f"f{j}": float(rng.normal()) for j in range(n_features)}
+            row["class"] = i % 3
+            row["record"] = rec
+            rows.append(row)
+            ds1_total += 1
+
+    # Distractor DS2 record that must be excluded completely from CV.
+    for i in range(12):
+        row = {f"f{j}": float(rng.normal(10.0, 1.0)) for j in range(n_features)}
+        row["class"] = i % 3
+        row["record"] = ds2_rec
+        rows.append(row)
+
+    pd.DataFrame(rows).to_csv(path, index=False)
+    return ds1_total
+
+
+def test_run_sequence_cv_cpu_and_artifacts(tmp_path):
+    csv_path = tmp_path / "interim.csv"
+    ds1_total = _write_synthetic_interim_csv(csv_path)
+    out_dir = tmp_path / "cv_out"
+
+    summary = run_sequence_cv(
+        "transformer",
+        interim_path=csv_path,
+        window=5,
+        n_splits=3,
+        params={
+            "d_model": 16,
+            "num_heads": 2,
+            "ff_dim": 32,
+            "num_blocks": 1,
+            "epochs": 2,
+            "batch_size": 8,
+            "patience": 2,
+            "learning_rate": 1e-3,
+        },
+        seed=7,
+        device="cpu",
+        save_dir=out_dir,
+        verbose=False,
+    )
+
+    assert len(summary["folds"]) == 3
+    assert summary["n_oof"] == ds1_total
+    for key in METRIC_KEYS:
+        assert 0.0 <= summary["fold_mean"][key] <= 1.0
+        assert 0.0 <= summary["fold_std"][key] <= 1.0
+        assert 0.0 <= summary["oof_metrics"][key] <= 1.0
+
+    summary_path = out_dir / "cv_summary.json"
+    oof_path = out_dir / "oof_predictions.npz"
+    assert summary_path.exists()
+    assert oof_path.exists()
+
+    loaded_summary = json.loads(summary_path.read_text())
+    assert loaded_summary["n_oof"] == ds1_total
+
+    oof = np.load(oof_path, allow_pickle=False)
+    assert oof["logits"].shape == (ds1_total, 3)
+    assert oof["y_true"].shape == (ds1_total,)
+    assert oof["records"].shape == (ds1_total,)
+    assert oof["folds"].shape == (ds1_total,)
+    assert set(np.unique(oof["folds"]).tolist()) == {0, 1, 2}
+    assert set(np.unique(oof["records"]).tolist()).issubset(DS1_RECORDS)
