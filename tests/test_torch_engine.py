@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+nn = torch.nn
+
+from src.torch_models.datasets import (  # noqa: E402
+    BeatDataset,
+    EcgWindowDataset,
+    make_dataloader,
+)
+from src.torch_models.engine import (  # noqa: E402
+    evaluate_loader,
+    fit,
+    load_checkpoint,
+    predict_logits,
+    seed_everything,
+)
+from src.torch_models.losses import (  # noqa: E402
+    FocalLoss,
+    weighted_sequence_cross_entropy,
+)
+
+
+class _TinySeqModel(nn.Module):
+    def __init__(self, n_features: int = 4, num_classes: int = 3) -> None:
+        super().__init__()
+        self.proj = nn.Linear(n_features, num_classes)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.proj(x)
+
+
+class _TinyDualModel(nn.Module):
+    def __init__(self, sig_len: int = 8, n_tab: int = 4, num_classes: int = 3) -> None:
+        super().__init__()
+        self.sig_fc = nn.Linear(sig_len, 4)
+        self.tab_fc = nn.Linear(n_tab, 4)
+        self.head = nn.Linear(8, num_classes)
+
+    def forward(self, x_sig: torch.Tensor, x_tab: torch.Tensor) -> torch.Tensor:
+        a = torch.relu(self.sig_fc(x_sig.flatten(1)))
+        b = torch.relu(self.tab_fc(x_tab))
+        return self.head(torch.cat([a, b], dim=1))
+
+
+def test_fit_sequence_checkpoint_roundtrip(tmp_path):
+    seed_everything(7)
+    rng = np.random.default_rng(7)
+    X = rng.standard_normal((24, 5, 4)).astype(np.float32)
+    y_center = np.tile(np.array([0, 1, 2], dtype=np.int64), 8)
+    y_seq = np.repeat(y_center[:, None], 5, axis=1)
+    # Encode class signal into the first feature so the model learns quickly.
+    X[y_center == 0, :, 0] += 3.0
+    X[y_center == 1, :, 1] += 3.0
+    X[y_center == 2, :, 2] += 3.0
+    sw = np.ones((24, 5), dtype=np.float32)
+
+    ds = EcgWindowDataset(X, y_center, y_seq=y_seq, sample_weights=sw)
+    train_dl = make_dataloader(ds, batch_size=8, shuffle=True, seed=7, pin_memory=False)
+    val_dl = make_dataloader(ds, batch_size=8, shuffle=False, pin_memory=False)
+
+    cfg = {"n_features": 4, "num_classes": 3}
+    model = _TinySeqModel(**cfg)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.05)
+    ckpt_path = tmp_path / "seq.pt"
+
+    result = fit(
+        model,
+        train_dl,
+        val_dl,
+        optimizer,
+        weighted_sequence_cross_entropy,
+        epochs=6,
+        device="cpu",
+        center_idx=2,
+        patience=5,
+        checkpoint_path=ckpt_path,
+        model_type="tiny_seq",
+        model_config=cfg,
+        verbose=False,
+    )
+
+    assert ckpt_path.exists()
+    assert result.checkpoint_path == str(ckpt_path)
+    assert result.best_epoch >= 1
+    assert result.best_f1_macro > 0.7
+
+    ckpt = load_checkpoint(ckpt_path, device="cpu")
+    assert ckpt["model_type"] == "tiny_seq"
+    assert ckpt["config"] == cfg
+    assert ckpt["epoch"] == result.best_epoch
+    assert pytest.approx(ckpt["best_f1_macro"]) == result.best_f1_macro
+
+    reloaded = _TinySeqModel(**ckpt["config"])
+    reloaded.load_state_dict(ckpt["model_state_dict"])
+
+    logits_orig, y_orig = predict_logits(model, val_dl, "cpu", center_idx=2)
+    logits_reloaded, y_reloaded = predict_logits(reloaded, val_dl, "cpu", center_idx=2)
+    assert np.array_equal(y_orig, y_reloaded)
+    assert np.allclose(logits_orig, logits_reloaded, atol=1e-6)
+
+
+def test_fit_and_evaluate_dual_input():
+    seed_everything(11)
+    rng = np.random.default_rng(11)
+    x_sig = rng.standard_normal((18, 8)).astype(np.float32)
+    x_tab = rng.standard_normal((18, 4)).astype(np.float32)
+    y = np.tile(np.array([0, 1, 2], dtype=np.int64), 6)
+
+    ds = BeatDataset(x_sig, x_tab, y)
+    dl = make_dataloader(ds, batch_size=6, shuffle=False, pin_memory=False)
+
+    model = _TinyDualModel()
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.05)
+    criterion = FocalLoss(gamma=2.0)
+
+    result = fit(
+        model,
+        dl,
+        dl,
+        optimizer,
+        criterion,
+        epochs=3,
+        device="cpu",
+        dual_input=True,
+        patience=3,
+        verbose=False,
+    )
+    assert len(result.history) == 3
+    assert "val_loss" in result.history[0]
+
+    metrics = evaluate_loader(model, dl, "cpu", dual_input=True, loss_fn=criterion)
+    assert set(metrics.keys()) == {"f1_macro", "f1_N", "f1_S", "f1_V", "accuracy", "val_loss"}
+
+
+def test_early_stopping_stops_after_patience():
+    seed_everything(3)
+    X = torch.randn(12, 5, 4)
+    y_center = torch.tensor([0, 1, 2] * 4, dtype=torch.long)
+    y_seq = y_center.unsqueeze(1).repeat(1, 5)
+    ds = EcgWindowDataset(X, y_center, y_seq=y_seq)
+    dl = make_dataloader(ds, batch_size=6, shuffle=False, pin_memory=False)
+
+    model = _TinySeqModel()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.0)
+    result = fit(
+        model,
+        dl,
+        dl,
+        optimizer,
+        weighted_sequence_cross_entropy,
+        epochs=10,
+        device="cpu",
+        center_idx=2,
+        patience=2,
+        verbose=False,
+    )
+    assert result.best_epoch == 1
+    assert len(result.history) == 3
+
+
+def test_seed_everything_reproducibility():
+    seed_everything(99)
+    a_t = torch.randn(4)
+    a_np = np.random.rand(4)
+    a_m = _TinySeqModel()
+
+    seed_everything(99)
+    b_t = torch.randn(4)
+    b_np = np.random.rand(4)
+    b_m = _TinySeqModel()
+
+    assert torch.equal(a_t, b_t)
+    assert np.array_equal(a_np, b_np)
+    for pa, pb in zip(a_m.parameters(), b_m.parameters(), strict=True):
+        assert torch.equal(pa, pb)
