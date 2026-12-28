@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from sklearn.preprocessing import StandardScaler
+
+from src.data.splitter import DS1_RECORDS, DS2_RECORDS
+
+DEFAULT_INTERIM_PATH = "data/interim/mitbih_features_only.csv"
+
+
+@dataclass
+class SequenceFold:
+    fold: int
+    train_records: list[str]
+    val_records: list[str]
+    X_train: np.ndarray
+    y_train_center: np.ndarray
+    y_train_seq: np.ndarray
+    X_val: np.ndarray
+    y_val_center: np.ndarray
+    y_val_seq: np.ndarray
+    val_beat_records: np.ndarray
+
+
+def load_ds1_features(
+    interim_path: str | Path = DEFAULT_INTERIM_PATH,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Load DS1 beats only (excluding class 4 and remapping Fusion 3 -> 2)."""
+    if DS1_RECORDS & DS2_RECORDS:
+        raise ValueError("DS1_RECORDS and DS2_RECORDS must be disjoint.")
+
+    df = pd.read_csv(interim_path)
+    df = df[df["class"] != 4].reset_index(drop=True)
+    df["class"] = df["class"].replace({3: 2})
+    df["record"] = df["record"].astype(str)
+    df = df[df["record"].isin(DS1_RECORDS)].reset_index(drop=True)
+
+    feature_cols = [c for c in df.columns if c not in ("class", "record")]
+    X_raw = df[feature_cols].to_numpy(dtype=np.float32)
+    y = df["class"].to_numpy(dtype=np.int64)
+    records = df["record"].to_numpy(dtype=str)
+    return X_raw, y, records, feature_cols
+
+
+def build_record_windows(
+    X: np.ndarray,
+    y: np.ndarray,
+    records: np.ndarray,
+    window: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build edge-clamped context windows within each patient record."""
+    if window < 1 or window % 2 == 0:
+        raise ValueError(f"window must be a positive odd integer, got {window}.")
+
+    half = window // 2
+    offsets = np.arange(-half, half + 1)[None, :]
+    x_chunks: list[np.ndarray] = []
+    y_center_chunks: list[np.ndarray] = []
+    y_seq_chunks: list[np.ndarray] = []
+    rec_chunks: list[np.ndarray] = []
+
+    for rec in pd.unique(records):
+        pos = np.flatnonzero(records == rec)
+        rec_x = X[pos]
+        rec_y = y[pos]
+        n = len(pos)
+        idxs = np.clip(np.arange(n)[:, None] + offsets, 0, n - 1)
+        x_chunks.append(rec_x[idxs])
+        y_center_chunks.append(rec_y)
+        y_seq_chunks.append(rec_y[idxs])
+        rec_chunks.append(np.full(n, rec, dtype=records.dtype))
+
+    return (
+        np.concatenate(x_chunks, axis=0).astype(np.float32, copy=False),
+        np.concatenate(y_center_chunks, axis=0).astype(np.int64, copy=False),
+        np.concatenate(y_seq_chunks, axis=0).astype(np.int64, copy=False),
+        np.concatenate(rec_chunks, axis=0),
+    )
+
+
+def make_patient_folds(
+    records: np.ndarray,
+    y: np.ndarray,
+    n_splits: int = 5,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Assign patient records to folds minimizing marginal L2 imbalance on S, V, and size."""
+    rec_arr = np.asarray(records, dtype=str)
+    y_arr = np.asarray(y, dtype=np.int64)
+
+    if len(rec_arr) != len(y_arr):
+        raise ValueError(f"Mismatched lengths: records={len(rec_arr)}, y={len(y_arr)}.")
+    if n_splits < 2:
+        raise ValueError(f"n_splits must be >= 2, got {n_splits}.")
+
+    unique_records = sorted(set(rec_arr.tolist()))
+    if len(unique_records) < n_splits:
+        raise ValueError(
+            f"Need at least n_splits={n_splits} unique records, got {len(unique_records)}."
+        )
+
+    stats: list[tuple[str, int, int, int]] = []
+    for r in unique_records:
+        mask = rec_arr == r
+        ns = int((y_arr[mask] == 1).sum())
+        nv = int((y_arr[mask] == 2).sum())
+        nn = int(mask.sum())
+        stats.append((r, ns, nv, nn))
+
+    tot_s = max(sum(x[1] for x in stats), 1)
+    tot_v = max(sum(x[2] for x in stats), 1)
+    tot_n = max(sum(x[3] for x in stats), 1)
+
+    stats.sort(key=lambda x: (-max(x[1] / tot_s, x[2] / tot_v), -x[3], x[0]))
+
+    fs = [0] * n_splits
+    fv = [0] * n_splits
+    fn = [0] * n_splits
+    fold_recs: list[set[str]] = [set() for _ in range(n_splits)]
+
+    for r, ns, nv, nn in stats:
+        best_k = min(
+            range(n_splits),
+            key=lambda k: (
+                ((2 * fs[k] * ns + ns * ns) / (tot_s * tot_s))
+                + ((2 * fv[k] * nv + nv * nv) / (tot_v * tot_v))
+                + 0.5 * ((2 * fn[k] * nn + nn * nn) / (tot_n * tot_n)),
+                k,
+            ),
+        )
+        fs[best_k] += ns
+        fv[best_k] += nv
+        fn[best_k] += nn
+        fold_recs[best_k].add(r)
+
+    folds: list[tuple[np.ndarray, np.ndarray]] = []
+    for k in range(n_splits):
+        val_mask = np.isin(rec_arr, list(fold_recs[k]))
+        folds.append((np.flatnonzero(~val_mask), np.flatnonzero(val_mask)))
+    return folds
+
+
+def iter_sequence_folds(
+    X_raw: np.ndarray,
+    y: np.ndarray,
+    records: np.ndarray,
+    *,
+    window: int = 45,
+    n_splits: int = 5,
+) -> Iterator[SequenceFold]:
+    """Yield leakage-free sequence folds with StandardScaler fit on train beats only."""
+    rec_arr = np.asarray(records, dtype=str)
+    y_arr = np.asarray(y, dtype=np.int64)
+    splits = make_patient_folds(rec_arr, y_arr, n_splits=n_splits)
+
+    for fold_idx, (tr_idx, va_idx) in enumerate(splits):
+        scaler = StandardScaler()
+        x_tr_scaled = scaler.fit_transform(X_raw[tr_idx]).astype(np.float32)
+        x_va_scaled = scaler.transform(X_raw[va_idx]).astype(np.float32)
+
+        tr_recs = rec_arr[tr_idx]
+        va_recs = rec_arr[va_idx]
+        x_tr_win, y_tr_c, y_tr_s, _ = build_record_windows(
+            x_tr_scaled, y_arr[tr_idx], tr_recs, window
+        )
+        x_va_win, y_va_c, y_va_s, va_beat_recs = build_record_windows(
+            x_va_scaled, y_arr[va_idx], va_recs, window
+        )
+
+        yield SequenceFold(
+            fold=fold_idx,
+            train_records=sorted(set(tr_recs.tolist())),
+            val_records=sorted(set(va_recs.tolist())),
+            X_train=x_tr_win,
+            y_train_center=y_tr_c,
+            y_train_seq=y_tr_s,
+            X_val=x_va_win,
+            y_val_center=y_va_c,
+            y_val_seq=y_va_s,
+            val_beat_records=va_beat_recs,
+        )
