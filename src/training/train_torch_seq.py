@@ -9,9 +9,8 @@ import torch.nn as nn
 
 from src.torch_models.datasets import EcgWindowDataset, make_dataloader
 from src.torch_models.engine import evaluate_loader, fit, resolve_device, seed_everything
+from src.torch_models.factory import build_model
 from src.torch_models.losses import weighted_sequence_cross_entropy
-from src.torch_models.tcn import TCN
-from src.torch_models.transformer import ECGTransformer
 
 DEFAULT_SEQ_DIR = "data/processed/seq"
 DEFAULT_CANDIDATES_DIR = "src/saved_models/candidates"
@@ -39,11 +38,22 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "batch_size": 256,
         "patience": 10,
     },
+    "seq2seq": {
+        "units1": 216,
+        "units2": 69,
+        "dense_units": 26,
+        "dropout": 0.2498,
+        "learning_rate": 0.0005581,
+        "epochs": 50,
+        "batch_size": 128,
+        "patience": 10,
+    },
 }
 
 DEFAULT_CHECKPOINT_NAMES: dict[str, str] = {
     "tcn": "modelTCN.pt",
     "transformer": "modelTransformer.pt",
+    "seq2seq": "modelSeq2Seq.pt",
 }
 
 
@@ -62,7 +72,7 @@ def build_sequence_model(
             "num_classes": int(params.get("num_classes", 3)),
             "head_units": int(params.get("head_units", 32)),
         }
-        return TCN(**model_config), model_config
+        return build_model(model_type, model_config), model_config
 
     if model_type == "transformer":
         model_config = {
@@ -77,9 +87,22 @@ def build_sequence_model(
             "max_len": int(params.get("max_len", 512)),
             "layer_norm_eps": float(params.get("layer_norm_eps", 1e-3)),
         }
-        return ECGTransformer(**model_config), model_config
+        return build_model(model_type, model_config), model_config
 
-    raise ValueError(f"Unknown model_type '{model_type}'. Expected one of: tcn, transformer.")
+    if model_type == "seq2seq":
+        model_config = {
+            "n_features": int(n_features),
+            "units1": int(params["units1"]),
+            "units2": int(params["units2"]),
+            "dense_units": int(params["dense_units"]),
+            "dropout": float(params["dropout"]),
+            "num_classes": int(params.get("num_classes", 3)),
+        }
+        return build_model(model_type, model_config), model_config
+
+    raise ValueError(
+        f"Unknown model_type '{model_type}'. Expected one of: tcn, transformer, seq2seq."
+    )
 
 
 def _load_keras_baseline(model_type: str) -> dict | None:
@@ -134,7 +157,9 @@ def train_sequence_model(
     verbose: bool = True,
 ) -> dict:
     if model_type not in DEFAULT_CONFIGS:
-        raise ValueError(f"Unknown model_type '{model_type}'. Expected one of: tcn, transformer.")
+        raise ValueError(
+            f"Unknown model_type '{model_type}'. Expected one of: tcn, transformer, seq2seq."
+        )
 
     cfg = dict(DEFAULT_CONFIGS[model_type])
     if params:
@@ -185,6 +210,7 @@ def train_sequence_model(
         device=target_device,
         center_idx=center_idx,
         patience=int(cfg["patience"]),
+        grad_clip=cfg.get("grad_clip"),
         checkpoint_path=out_path,
         model_type=model_type,
         model_config=model_config,
@@ -228,14 +254,17 @@ def train_sequence_model(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train PyTorch TCN or Transformer on ECG windows.")
-    parser.add_argument("--model", required=True, choices=["tcn", "transformer"])
+    parser = argparse.ArgumentParser(
+        description="Train PyTorch TCN, Transformer, or Seq2Seq BiLSTM on ECG windows."
+    )
+    parser.add_argument("--model", required=True, choices=["tcn", "transformer", "seq2seq"])
     parser.add_argument("--seq-dir", default=DEFAULT_SEQ_DIR)
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
     parser.add_argument("--lr", type=float, default=None)
     parser.add_argument("--dropout", type=float, default=None)
     parser.add_argument("--patience", type=int, default=None)
+    parser.add_argument("--grad-clip", type=float, default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default=None)
     parser.add_argument("--save-path", default=None)
@@ -246,6 +275,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--d-model", type=int, default=None)
     parser.add_argument("--num-heads", type=int, default=None)
     parser.add_argument("--ff-dim", type=int, default=None)
+    parser.add_argument("--units1", type=int, default=None)
+    parser.add_argument("--units2", type=int, default=None)
+    parser.add_argument("--dense-units", type=int, default=None)
     return parser.parse_args(argv)
 
 
@@ -257,12 +289,16 @@ def main(argv: list[str] | None = None) -> dict:
         "learning_rate": args.lr,
         "dropout": args.dropout,
         "patience": args.patience,
+        "grad_clip": args.grad_clip,
         "filters": args.filters,
         "kernel_size": args.kernel_size,
         "num_blocks": args.num_blocks,
         "d_model": args.d_model,
         "num_heads": args.num_heads,
         "ff_dim": args.ff_dim,
+        "units1": args.units1,
+        "units2": args.units2,
+        "dense_units": args.dense_units,
     }
     params = {k: v for k, v in overrides.items() if v is not None}
     return train_sequence_model(

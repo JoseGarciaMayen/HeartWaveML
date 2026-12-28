@@ -26,6 +26,7 @@ def _write_synthetic_seq_splits(root, n_samples: int = 24, window: int = 15, n_f
     [
         ("tcn", {"filters": 16, "kernel_size": 3, "num_blocks": 2}),
         ("transformer", {"d_model": 16, "num_heads": 2, "ff_dim": 32, "num_blocks": 1}),
+        ("seq2seq", {"units1": 16, "units2": 8, "dense_units": 8}),
     ],
 )
 def test_train_sequence_model_end_to_end_cpu(tmp_path, model_type: str, extra_params: dict):
