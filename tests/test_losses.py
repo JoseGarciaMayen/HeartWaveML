@@ -1,17 +1,15 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
+import torch
+import torch.nn as nn
 
-torch = pytest.importorskip("torch")
-nn = torch.nn
-
-from src.torch_models.losses import (  # noqa: E402
+from src.models.losses import (
     FocalLoss,
     class_weights_tensor,
     weighted_sequence_cross_entropy,
 )
-from src.utils import get_class_weights  # noqa: E402
+from src.utils import get_class_weights
 
 
 def test_focal_loss_gamma_zero_matches_cross_entropy_2d_and_3d():

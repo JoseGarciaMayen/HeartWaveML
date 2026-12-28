@@ -1,12 +1,10 @@
 import pytest
+import torch
+import torch.nn as nn
 
-torch = pytest.importorskip("torch")
-
-import torch.nn as nn  # noqa: E402
-
-from src.torch_models.cnn_mlp import CNNMLP  # noqa: E402
-from src.torch_models.engine import load_checkpoint, save_checkpoint  # noqa: E402
-from src.torch_models.losses import FocalLoss  # noqa: E402
+from src.models.cnn_mlp import CNNMLP
+from src.models.engine import load_checkpoint, save_checkpoint
+from src.models.losses import FocalLoss
 
 
 def test_cnn_mlp_output_shapes_and_signal_len_validation():

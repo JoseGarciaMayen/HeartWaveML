@@ -2,23 +2,22 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import torch
+import torch.nn as nn
 
-torch = pytest.importorskip("torch")
-nn = torch.nn
-
-from src.torch_models.datasets import (  # noqa: E402
+from src.models.datasets import (
     BeatDataset,
     EcgWindowDataset,
     make_dataloader,
 )
-from src.torch_models.engine import (  # noqa: E402
+from src.models.engine import (
     evaluate_loader,
     fit,
     load_checkpoint,
     predict_logits,
     seed_everything,
 )
-from src.torch_models.losses import (  # noqa: E402
+from src.models.losses import (
     FocalLoss,
     weighted_sequence_cross_entropy,
 )

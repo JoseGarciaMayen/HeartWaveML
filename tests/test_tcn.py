@@ -1,12 +1,10 @@
 import pytest
+import torch
+import torch.nn as nn
 
-torch = pytest.importorskip("torch")
-
-import torch.nn as nn  # noqa: E402
-
-from src.torch_models.engine import load_checkpoint, save_checkpoint  # noqa: E402
-from src.torch_models.losses import weighted_sequence_cross_entropy  # noqa: E402
-from src.torch_models.tcn import TCN, TCNBlock  # noqa: E402
+from src.models.engine import load_checkpoint, save_checkpoint
+from src.models.losses import weighted_sequence_cross_entropy
+from src.models.tcn import TCN, TCNBlock
 
 
 @pytest.mark.parametrize("kernel_size", [3, 5, 7])

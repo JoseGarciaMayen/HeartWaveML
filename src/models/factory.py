@@ -6,11 +6,11 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from src.torch_models.cnn_mlp import CNNMLP
-from src.torch_models.engine import load_checkpoint, resolve_device
-from src.torch_models.seq2seq import Seq2SeqBiLSTM
-from src.torch_models.tcn import TCN
-from src.torch_models.transformer import ECGTransformer
+from src.models.cnn_mlp import CNNMLP
+from src.models.engine import load_checkpoint, resolve_device
+from src.models.seq2seq import Seq2SeqBiLSTM
+from src.models.tcn import TCN
+from src.models.transformer import ECGTransformer
 
 MODEL_REGISTRY: dict[str, type[nn.Module]] = {
     "tcn": TCN,
@@ -28,7 +28,7 @@ def build_model(model_type: str, config: dict) -> nn.Module:
     return cls(**dict(config))
 
 
-def load_torch_model(
+def load_model(
     checkpoint_path: str | Path,
     device: str | torch.device = "cpu",
 ) -> tuple[nn.Module, dict]:
@@ -41,7 +41,7 @@ def load_torch_model(
     return model, payload
 
 
-def predict_torch_array(
+def predict_array(
     model: nn.Module,
     X,
     *,

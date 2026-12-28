@@ -1,11 +1,9 @@
 import numpy as np
 import pandas as pd
-import pytest
+import torch
 
-torch = pytest.importorskip("torch")
-
-from src.torch_models.factory import load_torch_model  # noqa: E402
-from src.training.train_torch_cnn_mlp import train_cnn_mlp  # noqa: E402
+from src.models.factory import load_model
+from src.training.train_cnn_mlp import train_cnn_mlp
 
 
 def _write_synthetic_beat_csvs(root, n_rows: int = 24, signal_len: int = 187, n_tab: int = 12):
@@ -58,7 +56,7 @@ def test_train_cnn_mlp_end_to_end_cpu(tmp_path):
         assert {"f1_macro", "f1_N", "f1_S", "f1_V", "accuracy"}.issubset(metrics.keys())
         assert 0.0 <= metrics["f1_macro"] <= 1.0
 
-    loaded, payload = load_torch_model(ckpt_path, device="cpu")
+    loaded, payload = load_model(ckpt_path, device="cpu")
     assert payload["model_type"] == "cnn_mlp"
     with torch.inference_mode():
         logits = loaded(torch.randn(4, 1, 187), torch.randn(4, 12))

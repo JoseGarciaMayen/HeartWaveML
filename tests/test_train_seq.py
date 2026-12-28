@@ -1,10 +1,9 @@
 import numpy as np
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
-
-from src.torch_models.engine import load_checkpoint  # noqa: E402
-from src.training.train_torch_seq import (  # noqa: E402
+from src.models.engine import load_checkpoint
+from src.training.train_seq import (
     build_sequence_model,
     train_sequence_model,
 )

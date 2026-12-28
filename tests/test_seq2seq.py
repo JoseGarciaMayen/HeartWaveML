@@ -1,10 +1,9 @@
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
-
-from src.torch_models.engine import load_checkpoint, save_checkpoint  # noqa: E402
-from src.torch_models.losses import weighted_sequence_cross_entropy  # noqa: E402
-from src.torch_models.seq2seq import Seq2SeqBiLSTM  # noqa: E402
+from src.models.engine import load_checkpoint, save_checkpoint
+from src.models.losses import weighted_sequence_cross_entropy
+from src.models.seq2seq import Seq2SeqBiLSTM
 
 
 @pytest.mark.parametrize(

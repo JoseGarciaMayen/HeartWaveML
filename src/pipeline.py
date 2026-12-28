@@ -3,40 +3,22 @@ import importlib
 
 MODELS = {
     "cnn_mlp": {
-        "tuner": ("src.tuning.tune_cnn_mlp", "TunerCNNMLP"),
-        "trainer": ("src.training.train_cnn_mlp", "TrainerCNNMLP"),
-        "tune_kwargs": lambda: {
-            "pruner": importlib.import_module("optuna").pruners.MedianPruner(
-                n_startup_trials=5, n_warmup_steps=10
-            )
-        },
+        "train_fn": lambda: importlib.import_module("src.training.train_cnn_mlp").train_cnn_mlp(),
     },
     "seq2seq": {
-        "tuner": ("src.tuning.tune_seq2seq", "TunerSeq2Seq"),
-        "trainer": ("src.training.train_seq2seq", "TrainerSeq2Seq"),
-        "tune_kwargs": lambda: {
-            "pruner": importlib.import_module("optuna").pruners.MedianPruner(
-                n_startup_trials=5, n_warmup_steps=10
-            )
-        },
+        "train_fn": lambda: importlib.import_module("src.training.train_seq").train_sequence_model(
+            "seq2seq"
+        ),
     },
     "transformer": {
-        "tuner": ("src.tuning.tune_transformer", "TunerTransformer"),
-        "trainer": ("src.training.train_transformer", "TrainerTransformer"),
-        "tune_kwargs": lambda: {
-            "pruner": importlib.import_module("optuna").pruners.MedianPruner(
-                n_startup_trials=5, n_warmup_steps=10
-            )
-        },
+        "train_fn": lambda: importlib.import_module("src.training.train_seq").train_sequence_model(
+            "transformer"
+        ),
     },
     "tcn": {
-        "tuner": ("src.tuning.tune_tcn", "TunerTCN"),
-        "trainer": ("src.training.train_tcn", "TrainerTCN"),
-        "tune_kwargs": lambda: {
-            "pruner": importlib.import_module("optuna").pruners.MedianPruner(
-                n_startup_trials=5, n_warmup_steps=10
-            )
-        },
+        "train_fn": lambda: importlib.import_module("src.training.train_seq").train_sequence_model(
+            "tcn"
+        ),
     },
     "xgb": {
         "tuner": ("src.tuning.tune_xgb", "TunerXGB"),
@@ -69,8 +51,11 @@ def tune(model_key: str):
 
 def train(model_key: str):
     cfg = MODELS[model_key]
-    cls = _load_class(*cfg["trainer"])
     print(f"\n--- Training {model_key} ---")
+    if "train_fn" in cfg:
+        cfg["train_fn"]()
+        return
+    cls = _load_class(*cfg["trainer"])
     cls().train()
 
 

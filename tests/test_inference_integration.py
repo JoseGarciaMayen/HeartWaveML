@@ -2,13 +2,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-torch = pytest.importorskip("torch")
-
-import src.predict as predict_module  # noqa: E402
-from src.evaluate import EVAL_CONFIG, _load_model  # noqa: E402
-from src.predict import predict_record  # noqa: E402
-from src.torch_models.engine import save_checkpoint  # noqa: E402
-from src.torch_models.factory import build_model  # noqa: E402
+import src.predict as predict_module
+from src.evaluate import EVAL_CONFIG, _load_model
+from src.models.engine import save_checkpoint
+from src.models.factory import build_model
+from src.predict import predict_record
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +45,7 @@ def _save_tiny_cnn_mlp(path):
     save_checkpoint(path, model, model_type="cnn_mlp", config=cfg, best_f1_macro=0.5, epoch=1)
 
 
-def test_predict_record_with_torch_checkpoint(tmp_path, monkeypatch):
+def test_predict_record_with_checkpoint(tmp_path, monkeypatch):
     ckpt = tmp_path / "modelTransformer.pt"
     _save_tiny_transformer(ckpt)
 
@@ -64,7 +62,7 @@ def test_predict_record_with_torch_checkpoint(tmp_path, monkeypatch):
     assert all(label in {0, 1, 2} for label in labels)
 
 
-def test_eval_config_predict_with_torch_checkpoints(tmp_path):
+def test_eval_config_predict_with_checkpoints(tmp_path):
     tf_ckpt = tmp_path / "modelTransformer.pt"
     cnn_ckpt = tmp_path / "modelCNNMLP.pt"
     _save_tiny_transformer(tf_ckpt)

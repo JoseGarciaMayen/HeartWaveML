@@ -3,15 +3,14 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
-
-from src.torch_models.datasets import (  # noqa: E402
+from src.models.datasets import (
     BeatDataset,
     EcgWindowDataset,
     make_dataloader,
 )
-from src.utils import get_class_weights  # noqa: E402
+from src.utils import get_class_weights
 
 
 def test_ecg_window_dataset_variants():

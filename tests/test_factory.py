@@ -1,13 +1,12 @@
 import numpy as np
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
-
-from src.torch_models.engine import save_checkpoint  # noqa: E402
-from src.torch_models.factory import (  # noqa: E402
+from src.models.engine import save_checkpoint
+from src.models.factory import (
     build_model,
-    load_torch_model,
-    predict_torch_array,
+    load_model,
+    predict_array,
 )
 
 
@@ -58,11 +57,11 @@ def test_factory_roundtrip_and_predict_sequence(tmp_path, model_type: str, confi
     ckpt = tmp_path / f"{model_type}.pt"
     save_checkpoint(ckpt, model, model_type=model_type, config=config, best_f1_macro=0.5, epoch=1)
 
-    loaded, payload = load_torch_model(ckpt, device="cpu")
+    loaded, payload = load_model(ckpt, device="cpu")
     assert payload["model_type"] == model_type
 
     X = np.random.default_rng(0).normal(size=(7, 45, 46)).astype(np.float32)
-    out = predict_torch_array(loaded, X, model_type=model_type, batch_size=3, device="cpu")
+    out = predict_array(loaded, X, model_type=model_type, batch_size=3, device="cpu")
     assert out.shape == (7, 45, 3)
     assert np.isfinite(out).all()
 
@@ -82,7 +81,7 @@ def test_factory_roundtrip_and_predict_cnn_mlp_input_variants(tmp_path):
     ckpt = tmp_path / "modelCNNMLP.pt"
     save_checkpoint(ckpt, model, model_type="cnn_mlp", config=cfg, best_f1_macro=0.6, epoch=2)
 
-    loaded, payload = load_torch_model(ckpt, device="cpu")
+    loaded, payload = load_model(ckpt, device="cpu")
     assert payload["model_type"] == "cnn_mlp"
 
     rng = np.random.default_rng(1)
@@ -91,15 +90,13 @@ def test_factory_roundtrip_and_predict_cnn_mlp_input_variants(tmp_path):
     x_sig_last = x_sig_1d[:, :, None]
     x_combined = np.concatenate([x_sig_1d, x_tab], axis=1)
 
-    out_last = predict_torch_array(
+    out_last = predict_array(
         loaded, [x_sig_last, x_tab], model_type="cnn_mlp", batch_size=4, device="cpu"
     )
-    out_2d = predict_torch_array(
+    out_2d = predict_array(
         loaded, (x_sig_1d, x_tab), model_type="cnn_mlp", batch_size=4, device="cpu"
     )
-    out_comb = predict_torch_array(
-        loaded, x_combined, model_type="cnn_mlp", batch_size=4, device="cpu"
-    )
+    out_comb = predict_array(loaded, x_combined, model_type="cnn_mlp", batch_size=4, device="cpu")
 
     assert out_last.shape == (6, 3)
     assert np.allclose(out_last, out_2d)

@@ -6,10 +6,10 @@ from pathlib import Path
 
 import torch
 
-from src.torch_models.datasets import BeatDataset, make_dataloader
-from src.torch_models.engine import evaluate_loader, fit, resolve_device, seed_everything
-from src.torch_models.factory import build_model
-from src.torch_models.losses import FocalLoss, class_weights_tensor
+from src.models.datasets import BeatDataset, make_dataloader
+from src.models.engine import evaluate_loader, fit, resolve_device, seed_everything
+from src.models.factory import build_model
+from src.models.losses import FocalLoss, class_weights_tensor
 
 DEFAULT_TRAIN_CSV = "data/processed/feat/mitbih_train_features.csv"
 DEFAULT_CV_CSV = "data/processed/feat/mitbih_cv_features.csv"
@@ -31,7 +31,7 @@ DEFAULT_CNN_MLP_CONFIG: dict = {
 }
 
 
-def _load_keras_baseline(model_type: str = "cnn_mlp") -> dict | None:
+def _load_baseline(model_type: str = "cnn_mlp") -> dict | None:
     path = Path(METRICS_PATH)
     if not path.exists():
         return None
@@ -58,10 +58,10 @@ def _print_summary(
             f"(N={test_metrics['f1_N']:.4f} S={test_metrics['f1_S']:.4f} V={test_metrics['f1_V']:.4f}) "
             f"acc={test_metrics['accuracy']:.4f}"
         )
-    baseline = _load_keras_baseline("cnn_mlp")
+    baseline = _load_baseline("cnn_mlp")
     if baseline is not None:
         print(
-            f"  Keras baseline - CV f1_macro={baseline.get('cv_f1_macro', float('nan')):.4f} | "
+            f"  Saved baseline - CV f1_macro={baseline.get('cv_f1_macro', float('nan')):.4f} | "
             f"Test f1_macro={baseline.get('f1_macro', float('nan')):.4f} "
             f"(N={baseline.get('f1_N', float('nan')):.4f} "
             f"S={baseline.get('f1_S', float('nan')):.4f} "
@@ -182,7 +182,7 @@ def train_cnn_mlp(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train PyTorch CNN-MLP on ECG beat CSVs.")
+    parser = argparse.ArgumentParser(description="Train CNN-MLP on ECG beat CSVs.")
     parser.add_argument("--train-csv", default=DEFAULT_TRAIN_CSV)
     parser.add_argument("--cv-csv", default=DEFAULT_CV_CSV)
     parser.add_argument("--test-csv", default=DEFAULT_TEST_CSV)

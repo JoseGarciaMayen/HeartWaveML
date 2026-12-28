@@ -75,18 +75,18 @@ class _TorchModelAdapter:
         self.model_type = model_type
 
     def predict(self, X, batch_size: int = 512, verbose: int = 0):
-        from src.torch_models.factory import predict_torch_array
+        from src.models.factory import predict_array
 
-        return predict_torch_array(self.model, X, model_type=self.model_type, batch_size=batch_size)
+        return predict_array(self.model, X, model_type=self.model_type, batch_size=batch_size)
 
 
 def _load_model(model_path: str):
     if model_path.endswith(".pt"):
-        from src.torch_models.engine import resolve_device
-        from src.torch_models.factory import load_torch_model
+        from src.models.engine import resolve_device
+        from src.models.factory import load_model
 
         device = resolve_device()
-        model, payload = load_torch_model(model_path, device=device)
+        model, payload = load_model(model_path, device=device)
         return _TorchModelAdapter(model, payload["model_type"])
     if model_path.endswith(".keras"):
         import tensorflow as tf

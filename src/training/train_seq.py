@@ -7,10 +7,10 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 
-from src.torch_models.datasets import EcgWindowDataset, make_dataloader
-from src.torch_models.engine import evaluate_loader, fit, resolve_device, seed_everything
-from src.torch_models.factory import build_model
-from src.torch_models.losses import weighted_sequence_cross_entropy
+from src.models.datasets import EcgWindowDataset, make_dataloader
+from src.models.engine import evaluate_loader, fit, resolve_device, seed_everything
+from src.models.factory import build_model
+from src.models.losses import weighted_sequence_cross_entropy
 
 DEFAULT_SEQ_DIR = "data/processed/seq"
 DEFAULT_CANDIDATES_DIR = "src/saved_models/candidates"
@@ -105,7 +105,7 @@ def build_sequence_model(
     )
 
 
-def _load_keras_baseline(model_type: str) -> dict | None:
+def _load_baseline(model_type: str) -> dict | None:
     path = Path(METRICS_PATH)
     if not path.exists():
         return None
@@ -133,10 +133,10 @@ def _print_summary(
             f"(N={test_metrics['f1_N']:.4f} S={test_metrics['f1_S']:.4f} V={test_metrics['f1_V']:.4f}) "
             f"acc={test_metrics['accuracy']:.4f}"
         )
-    baseline = _load_keras_baseline(model_type)
+    baseline = _load_baseline(model_type)
     if baseline is not None:
         print(
-            f"  Keras baseline - CV f1_macro={baseline.get('cv_f1_macro', float('nan')):.4f} | "
+            f"  Saved baseline - CV f1_macro={baseline.get('cv_f1_macro', float('nan')):.4f} | "
             f"Test f1_macro={baseline.get('f1_macro', float('nan')):.4f} "
             f"(N={baseline.get('f1_N', float('nan')):.4f} "
             f"S={baseline.get('f1_S', float('nan')):.4f} "
@@ -255,7 +255,7 @@ def train_sequence_model(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Train PyTorch TCN, Transformer, or Seq2Seq BiLSTM on ECG windows."
+        description="Train TCN, Transformer, or Seq2Seq BiLSTM on ECG windows."
     )
     parser.add_argument("--model", required=True, choices=["tcn", "transformer", "seq2seq"])
     parser.add_argument("--seq-dir", default=DEFAULT_SEQ_DIR)
