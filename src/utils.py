@@ -1,7 +1,6 @@
 import os
 import re
 
-import numpy as np
 import pandas as pd
 import requests
 from dotenv import load_dotenv
@@ -73,15 +72,6 @@ def apply_filter(data, b, a):
     return filtfilt(b, a, data)
 
 
-def make_class_weight_array(y: np.ndarray, shape_2d: tuple | None = None) -> np.ndarray:
-    """sample_weight (N, W) para modelos Seq2Seq. Cada posición hereda el peso del beat central."""
-    cw = get_class_weights(y)
-    w_flat = np.array([cw[int(c)] for c in y], dtype=np.float32)
-    if shape_2d is None:
-        return w_flat
-    return np.tile(w_flat[:, None], (1, shape_2d[1]))
-
-
 def get_class_weights(y_train):
     """
     Computes balanced class weights from the given training labels to handle
@@ -149,60 +139,3 @@ def FocalLoss(gamma: float = 2.0, **kwargs):
             return cfg
 
     return _FocalLoss(gamma=gamma, **kwargs)
-
-
-def make_best_f1_restorer(X_val, y_val, center_idx=None, batch_size=512):
-    """
-    Keras callback that selects the best epoch by macro-F1
-    """
-    import tensorflow as tf
-    from sklearn.metrics import f1_score
-
-    class _BestF1Restorer(tf.keras.callbacks.Callback):
-        def __init__(self):
-            super().__init__()
-            self.best = -1.0
-            self.best_weights = None
-            self.best_epoch = -1
-
-        def on_epoch_end(self, epoch, logs=None):
-            logs = logs if logs is not None else {}
-            logits = self.model.predict(X_val, batch_size=batch_size, verbose=0)
-            if center_idx is not None:
-                logits = logits[:, center_idx, :]
-            y_pred = np.argmax(logits, axis=1)
-            f1 = f1_score(y_val, y_pred, average="macro", zero_division=0)
-            logs["val_f1_macro"] = f1
-            if f1 > self.best:
-                self.best = f1
-                self.best_weights = self.model.get_weights()
-                self.best_epoch = epoch
-
-        def on_train_end(self, logs=None):
-            if self.best_weights is not None:
-                self.model.set_weights(self.best_weights)
-                print(
-                    f"\n[BestF1] restored epoch {self.best_epoch + 1} "
-                    f"(val_f1_macro={self.best:.4f})"
-                )
-
-    return _BestF1Restorer()
-
-
-def make_clearml_epoch_logger(task=None):
-    """Keras callback that reports per-epoch train/val metrics to the given (or active) ClearML Task."""
-    import tensorflow as tf
-
-    class _ClearMLEpochLogger(tf.keras.callbacks.Callback):
-        def on_epoch_end(self, epoch, logs=None):
-            from clearml import Task
-
-            active_task = task or Task.current_task()
-            if active_task is None or not logs:
-                return
-            logger = active_task.get_logger()
-            for k, v in logs.items():
-                series, title = ("val", k[4:]) if k.startswith("val_") else ("train", k)
-                logger.report_scalar(title=title, series=series, value=float(v), iteration=epoch)
-
-    return _ClearMLEpochLogger()

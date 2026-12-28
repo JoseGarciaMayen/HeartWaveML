@@ -10,7 +10,7 @@ sequences:
   window: 45  # context window for the sequence models: K beats before + current + K beats after (K = window//2)
 
 hardware:
-  intra_op_threads: null  # null = auto (os.cpu_count()). TF CPU compute thread pool.
+  intra_op_threads: null  # null = auto (os.cpu_count()). CPU compute thread pool.
   inter_op_threads: 1     # parallel independent ops; keep low, intra_op already saturates cores.
 
 # Optuna tuning config. n_trials is the quickest knob to reduce run time.

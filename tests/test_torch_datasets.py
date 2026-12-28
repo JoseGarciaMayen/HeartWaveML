@@ -11,7 +11,7 @@ from src.torch_models.datasets import (  # noqa: E402
     EcgWindowDataset,
     make_dataloader,
 )
-from src.utils import make_class_weight_array  # noqa: E402
+from src.utils import get_class_weights  # noqa: E402
 
 
 def test_ecg_window_dataset_variants():
@@ -36,7 +36,7 @@ def test_ecg_window_dataset_variants():
     assert swb.shape == (7,) and swb.dtype == torch.float32
 
 
-def test_ecg_window_dataset_from_npy_matches_make_class_weight_array(tmp_path):
+def test_ecg_window_dataset_from_npy_builds_sample_weights(tmp_path):
     rng = np.random.default_rng(1)
     X = rng.standard_normal((12, 5, 3)).astype(np.float32)
     y_center = np.array([0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 2, 2], dtype=np.int64)
@@ -47,7 +47,11 @@ def test_ecg_window_dataset_from_npy_matches_make_class_weight_array(tmp_path):
     np.save(tmp_path / "train_y_seq.npy", y_seq)
 
     ds = EcgWindowDataset.from_npy(tmp_path, "train", with_sample_weights=True)
-    expected_sw = make_class_weight_array(y_center, shape_2d=y_seq.shape)
+    cw = get_class_weights(y_center)
+    expected_sw = np.tile(
+        np.array([cw[int(c)] for c in y_center], dtype=np.float32)[:, None],
+        (1, y_seq.shape[1]),
+    )
     assert ds.sample_weights is not None
     assert np.allclose(ds.sample_weights.numpy(), expected_sw)
 
