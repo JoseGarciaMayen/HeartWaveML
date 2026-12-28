@@ -188,3 +188,82 @@ def test_compute_metrics():
     assert metrics["f1_V"] == pytest.approx(1.0)
     assert metrics["f1_macro"] == pytest.approx((4 / 5 + 2 / 3 + 1.0) / 3)
     assert metrics["accuracy"] == pytest.approx(5 / 6)
+
+
+def test_fit_and_evaluate_center_only_sequence():
+    seed_everything(5)
+    rng = np.random.default_rng(5)
+    X = rng.standard_normal((18, 5, 4)).astype(np.float32)
+    y_center = np.tile(np.array([0, 1, 2], dtype=np.int64), 6)
+    X[y_center == 0, 2, 0] += 3.0
+    X[y_center == 1, 2, 1] += 3.0
+    X[y_center == 2, 2, 2] += 3.0
+
+    ds = EcgWindowDataset(X, y_center, y_seq=None)
+    dl = make_dataloader(ds, batch_size=6, shuffle=False, pin_memory=False)
+
+    for criterion in (SequenceCrossEntropyLoss(), FocalLoss(gamma=2.0)):
+        model = _TinySeqModel()
+        optimizer = torch.optim.Adam(model.parameters(), lr=0.05)
+        result = fit(
+            model,
+            dl,
+            dl,
+            optimizer,
+            criterion,
+            epochs=3,
+            device="cpu",
+            center_idx=2,
+            patience=3,
+            verbose=False,
+        )
+        assert len(result.history) == 3
+        assert "val_loss" in result.history[0]
+        metrics = evaluate_loader(model, dl, "cpu", center_idx=2, loss_fn=criterion)
+        assert np.isfinite(metrics["val_loss"])
+
+
+def test_fit_steps_cosine_and_plateau_schedulers():
+    seed_everything(13)
+    X = torch.randn(12, 5, 4)
+    y_center = torch.tensor([0, 1, 2] * 4, dtype=torch.long)
+    ds = EcgWindowDataset(X, y_center, y_seq=None)
+    dl = make_dataloader(ds, batch_size=6, shuffle=False, pin_memory=False)
+
+    model_cos = _TinySeqModel()
+    opt_cos = torch.optim.SGD(model_cos.parameters(), lr=0.1)
+    sched_cos = torch.optim.lr_scheduler.CosineAnnealingLR(opt_cos, T_max=4, eta_min=0.001)
+    fit(
+        model_cos,
+        dl,
+        dl,
+        opt_cos,
+        SequenceCrossEntropyLoss(),
+        epochs=3,
+        device="cpu",
+        center_idx=2,
+        patience=5,
+        scheduler=sched_cos,
+        verbose=False,
+    )
+    assert opt_cos.param_groups[0]["lr"] < 0.1
+
+    model_plat = _TinySeqModel()
+    opt_plat = torch.optim.SGD(model_plat.parameters(), lr=0.0)
+    sched_plat = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        opt_plat, mode="max", factor=0.5, patience=1
+    )
+    fit(
+        model_plat,
+        dl,
+        dl,
+        opt_plat,
+        SequenceCrossEntropyLoss(),
+        epochs=4,
+        device="cpu",
+        center_idx=2,
+        patience=5,
+        scheduler=sched_plat,
+        verbose=False,
+    )
+    assert sched_plat.last_epoch == 4

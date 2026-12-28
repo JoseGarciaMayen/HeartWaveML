@@ -7,14 +7,50 @@ import torch.nn.functional as F
 from src.utils import get_class_weights
 
 
-def class_weights_tensor(y, device: str | torch.device | None = None) -> torch.Tensor:
+def class_weights_tensor(
+    y,
+    device: str | torch.device | None = None,
+    power: float = 1.0,
+) -> torch.Tensor:
     """Build a float32 tensor of balanced class weights ordered by class index."""
+    if power < 0:
+        raise ValueError(f"power must be >= 0, got {power}")
     cw = get_class_weights(y)
-    ordered = [float(cw[k]) for k in sorted(cw.keys())]
+    ordered = [float(cw[k]) ** float(power) for k in sorted(cw.keys())]
     tensor = torch.tensor(ordered, dtype=torch.float32)
     if device is not None:
         tensor = tensor.to(device)
     return tensor
+
+
+def build_sequence_loss(
+    loss_name: str,
+    y,
+    *,
+    device: str | torch.device | None = None,
+    weight_power: float = 1.0,
+    focal_gamma: float = 2.0,
+    label_smoothing: float = 0.0,
+) -> nn.Module:
+    """Build a sequence loss module ('ce' or 'focal') with optional power-damped class weights."""
+    if weight_power < 0:
+        raise ValueError(f"weight_power must be >= 0, got {weight_power}")
+    weight = (
+        None if weight_power == 0.0 else class_weights_tensor(y, device=device, power=weight_power)
+    )
+    if loss_name == "ce":
+        criterion: nn.Module = SequenceCrossEntropyLoss(
+            weight=weight, label_smoothing=label_smoothing
+        )
+    elif loss_name == "focal":
+        if label_smoothing != 0.0:
+            raise ValueError("label_smoothing is only supported for loss_name='ce'")
+        criterion = FocalLoss(gamma=focal_gamma, weight=weight)
+    else:
+        raise ValueError(f"Unknown loss_name '{loss_name}'. Expected one of: ce, focal.")
+    if device is not None:
+        criterion = criterion.to(device)
+    return criterion
 
 
 class FocalLoss(nn.Module):

@@ -70,6 +70,18 @@ def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
     }
 
 
+def _select_loss_logits(
+    logits: torch.Tensor,
+    y_target: torch.Tensor,
+    *,
+    center_idx: int | None,
+    dual_input: bool,
+) -> torch.Tensor:
+    if not dual_input and center_idx is not None and logits.ndim == 3 and y_target.ndim == 1:
+        return logits[:, center_idx, :]
+    return logits
+
+
 def _collect_predictions(
     model: nn.Module,
     loader: DataLoader,
@@ -92,7 +104,10 @@ def _collect_predictions(
                 model, batch, target_device, dual_input=dual_input
             )
             if loss_fn is not None:
-                loss = loss_fn(logits, y_target)
+                loss_logits = _select_loss_logits(
+                    logits, y_target, center_idx=center_idx, dual_input=dual_input
+                )
+                loss = loss_fn(loss_logits, y_target)
                 batch_size = int(y_eval.size(0))
                 total_loss += float(loss.item()) * batch_size
                 total_samples += batch_size
@@ -114,6 +129,7 @@ def train_one_epoch(
     loss_fn,
     device: str | torch.device,
     *,
+    center_idx: int | None = None,
     dual_input: bool = False,
     grad_clip: float | None = None,
 ) -> float:
@@ -127,7 +143,10 @@ def train_one_epoch(
         logits, y_eval, y_target = _forward_batch(
             model, batch, target_device, dual_input=dual_input
         )
-        loss = loss_fn(logits, y_target)
+        loss_logits = _select_loss_logits(
+            logits, y_target, center_idx=center_idx, dual_input=dual_input
+        )
+        loss = loss_fn(loss_logits, y_target)
         loss.backward()
         if grad_clip is not None:
             nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
@@ -242,6 +261,7 @@ def fit(
     dual_input: bool = False,
     patience: int = 10,
     grad_clip: float | None = None,
+    scheduler=None,
     checkpoint_path: str | Path | None = None,
     model_type: str = "unknown",
     model_config: dict | None = None,
@@ -266,6 +286,7 @@ def fit(
             optimizer,
             loss_fn,
             target_device,
+            center_idx=center_idx,
             dual_input=dual_input,
             grad_clip=grad_clip,
         )
@@ -299,6 +320,12 @@ def fit(
                 f"val_f1_macro={row['val_f1_macro']:.4f} "
                 f"(N={row['val_f1_N']:.4f} S={row['val_f1_S']:.4f} V={row['val_f1_V']:.4f})"
             )
+
+        if scheduler is not None:
+            if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
+                scheduler.step(val_metrics["f1_macro"])
+            else:
+                scheduler.step()
 
         if val_metrics["f1_macro"] > best_f1_macro:
             best_f1_macro = val_metrics["f1_macro"]

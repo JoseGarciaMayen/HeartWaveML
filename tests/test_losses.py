@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 import torch
 import torch.nn as nn
 
 from src.models.losses import (
     FocalLoss,
     SequenceCrossEntropyLoss,
+    build_sequence_loss,
     class_weights_tensor,
 )
 from src.utils import get_class_weights
@@ -104,3 +106,36 @@ def test_class_weights_tensor_matches_get_class_weights():
     assert t.dtype == torch.float32
     expected = np.array([cw[0], cw[1], cw[2]], dtype=np.float32)
     assert np.allclose(t.numpy(), expected)
+
+    t_sqrt = class_weights_tensor(y, power=0.5)
+    assert np.allclose(t_sqrt.numpy(), np.sqrt(expected))
+
+    t_flat = class_weights_tensor(y, power=0.0)
+    assert np.allclose(t_flat.numpy(), np.ones(3, dtype=np.float32))
+
+    with pytest.raises(ValueError, match="power must be >= 0"):
+        class_weights_tensor(y, power=-0.5)
+
+
+def test_build_sequence_loss_variants_and_errors():
+    y = np.array([0, 0, 0, 0, 1, 2, 2], dtype=np.int64)
+    cw = class_weights_tensor(y, power=0.5)
+
+    ce_loss = build_sequence_loss("ce", y, weight_power=0.5, label_smoothing=0.05)
+    assert isinstance(ce_loss, SequenceCrossEntropyLoss)
+    assert ce_loss.label_smoothing == pytest.approx(0.05)
+    assert torch.allclose(ce_loss.weight, cw)
+
+    focal_loss = build_sequence_loss("focal", y, weight_power=0.5, focal_gamma=1.5)
+    assert isinstance(focal_loss, FocalLoss)
+    assert focal_loss.gamma == pytest.approx(1.5)
+    assert torch.allclose(focal_loss.weight, cw)
+
+    unweighted = build_sequence_loss("ce", y, weight_power=0.0)
+    assert unweighted.weight is None
+
+    with pytest.raises(ValueError, match="label_smoothing"):
+        build_sequence_loss("focal", y, label_smoothing=0.1)
+
+    with pytest.raises(ValueError, match="Unknown loss_name"):
+        build_sequence_loss("invalid", y)
