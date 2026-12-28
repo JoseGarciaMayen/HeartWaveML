@@ -5,7 +5,7 @@ import pytest
 
 from src.config import SEQUENCES
 
-MODEL = "src/saved_models/modelTransformer.keras"
+MODEL = "src/saved_models/modelTransformer.pt"
 SCALER = "src/saved_models/scaler_seq.joblib"
 WINDOW = SEQUENCES.get("window", 45)
 

@@ -16,45 +16,55 @@ from sklearn.metrics import (
 )
 
 from src.config import DATA
+from src.models.engine import resolve_device
+from src.models.factory import load_model, predict_array
+
+
+def _predict_seq(loaded, X):
+    model, payload = loaded
+    logits = predict_array(model, X, model_type=payload["model_type"], batch_size=512)
+    return np.argmax(logits[:, X.shape[1] // 2, :], axis=1)
+
+
+def _predict_cnn_mlp(loaded, X):
+    model, payload = loaded
+    logits = predict_array(
+        model,
+        [X.iloc[:, :187].values, X.iloc[:, 187:].values],
+        model_type=payload["model_type"],
+    )
+    return np.argmax(logits, axis=1)
+
 
 EVAL_CONFIG = {
     "cnn_mlp": {
-        "model_path": "src/saved_models/modelCNNMLP.keras",
+        "model_path": "src/saved_models/modelCNNMLP.pt",
         "data_path": lambda split: DATA[f"feat_{split}"],
-        "predict": lambda model, X: np.argmax(
-            model.predict([X.iloc[:, :187].values.reshape(-1, 187, 1), X.iloc[:, 187:].values]),
-            axis=1,
-        ),
+        "predict": _predict_cnn_mlp,
     },
     "transformer": {
-        "model_path": "src/saved_models/modelTransformer.keras",
+        "model_path": "src/saved_models/modelTransformer.pt",
         "load_data": lambda split: (
             np.load(f"data/processed/seq/{split}_X.npy"),
             np.load(f"data/processed/seq/{split}_y.npy"),
         ),
-        "predict": lambda model, X: np.argmax(
-            model.predict(X, batch_size=512, verbose=0)[:, X.shape[1] // 2, :], axis=1
-        ),
+        "predict": _predict_seq,
     },
     "seq2seq": {
-        "model_path": "src/saved_models/modelSeq2Seq.keras",
+        "model_path": "src/saved_models/modelSeq2Seq.pt",
         "load_data": lambda split: (
             np.load(f"data/processed/seq/{split}_X.npy"),
             np.load(f"data/processed/seq/{split}_y.npy"),
         ),
-        "predict": lambda model, X: np.argmax(
-            model.predict(X, batch_size=512, verbose=0)[:, X.shape[1] // 2, :], axis=1
-        ),
+        "predict": _predict_seq,
     },
     "tcn": {
-        "model_path": "src/saved_models/modelTCN.keras",
+        "model_path": "src/saved_models/modelTCN.pt",
         "load_data": lambda split: (
             np.load(f"data/processed/seq/{split}_X.npy"),
             np.load(f"data/processed/seq/{split}_y.npy"),
         ),
-        "predict": lambda model, X: np.argmax(
-            model.predict(X, batch_size=512, verbose=0)[:, X.shape[1] // 2, :], axis=1
-        ),
+        "predict": _predict_seq,
     },
     "xgb": {
         "model_path": "src/saved_models/modelXGB.joblib",
@@ -69,35 +79,9 @@ def load_csv_split(path: str):
     return df.drop("class", axis=1), df["class"]
 
 
-class _TorchModelAdapter:
-    def __init__(self, model, model_type: str):
-        self.model = model
-        self.model_type = model_type
-
-    def predict(self, X, batch_size: int = 512, verbose: int = 0):
-        from src.models.factory import predict_array
-
-        return predict_array(self.model, X, model_type=self.model_type, batch_size=batch_size)
-
-
 def _load_model(model_path: str):
     if model_path.endswith(".pt"):
-        from src.models.engine import resolve_device
-        from src.models.factory import load_model
-
-        device = resolve_device()
-        model, payload = load_model(model_path, device=device)
-        return _TorchModelAdapter(model, payload["model_type"])
-    if model_path.endswith(".keras"):
-        import tensorflow as tf
-
-        from src.utils import FocalLoss
-
-        loss_instance = FocalLoss()
-        return tf.keras.models.load_model(
-            model_path,
-            custom_objects={type(loss_instance).__name__: type(loss_instance)},
-        )
+        return load_model(model_path, device=resolve_device())
     return joblib.load(model_path)
 
 
