@@ -83,3 +83,51 @@ def test_run_sequence_cv_cpu_and_artifacts(tmp_path):
     assert oof["folds"].shape == (ds1_total,)
     assert set(np.unique(oof["folds"]).tolist()) == {0, 1, 2}
     assert set(np.unique(oof["records"]).tolist()).issubset(DS1_RECORDS)
+
+
+def test_run_sequence_cv_with_focal_center_adamw_cosine(tmp_path):
+    csv_path = tmp_path / "interim.csv"
+    ds1_total = _write_synthetic_interim_csv(csv_path)
+    out_dir = tmp_path / "cv_focal_center"
+
+    summary = run_sequence_cv(
+        "transformer",
+        interim_path=csv_path,
+        window=5,
+        n_splits=3,
+        params={
+            "d_model": 16,
+            "num_heads": 2,
+            "ff_dim": 32,
+            "num_blocks": 1,
+            "epochs": 2,
+            "batch_size": 8,
+            "patience": 2,
+            "learning_rate": 1e-3,
+            "loss": "focal",
+            "weight_power": 0.5,
+            "focal_gamma": 2.0,
+            "loss_scope": "center",
+            "optimizer": "adamw",
+            "weight_decay": 1e-2,
+            "scheduler": "cosine",
+        },
+        seed=11,
+        device="cpu",
+        save_dir=out_dir,
+        verbose=False,
+    )
+
+    loaded = json.loads((out_dir / "cv_summary.json").read_text())
+    assert loaded["params"]["loss"] == "focal"
+    assert loaded["params"]["weight_power"] == 0.5
+    assert loaded["params"]["loss_scope"] == "center"
+    assert loaded["params"]["optimizer"] == "adamw"
+    assert loaded["params"]["weight_decay"] == 1e-2
+    assert loaded["params"]["scheduler"] == "cosine"
+    assert summary["n_oof"] == ds1_total
+
+    oof = np.load(out_dir / "oof_predictions.npz", allow_pickle=False)
+    assert oof["logits"].shape == (ds1_total, 3)
+    assert oof["y_true"].shape == (ds1_total,)
+    assert np.isfinite(oof["logits"]).all()

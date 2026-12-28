@@ -16,10 +16,51 @@ from src.models.engine import (
     resolve_device,
     seed_everything,
 )
-from src.models.losses import SequenceCrossEntropyLoss, class_weights_tensor
+from src.models.losses import build_sequence_loss
 from src.training.train_seq import DEFAULT_CONFIGS, build_sequence_model
 
 METRIC_KEYS = ("f1_macro", "f1_N", "f1_S", "f1_V", "accuracy")
+DEFAULT_TRAIN_CONTROLS: dict[str, str | float] = {
+    "loss": "ce",
+    "weight_power": 1.0,
+    "focal_gamma": 2.0,
+    "label_smoothing": 0.0,
+    "loss_scope": "seq",
+    "optimizer": "adam",
+    "weight_decay": 0.0,
+    "scheduler": "none",
+}
+
+
+def _build_optimizer(model: torch.nn.Module, cfg: dict) -> torch.optim.Optimizer:
+    opt_name = str(cfg["optimizer"])
+    lr = float(cfg["learning_rate"])
+    weight_decay = float(cfg["weight_decay"])
+    if opt_name == "adam":
+        return torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    if opt_name == "adamw":
+        return torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+    raise ValueError(f"Unknown optimizer '{opt_name}'. Expected one of: adam, adamw.")
+
+
+def _build_scheduler(optimizer: torch.optim.Optimizer, cfg: dict):
+    sched_name = str(cfg["scheduler"])
+    if sched_name == "none":
+        return None
+    if sched_name == "cosine":
+        return torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer,
+            T_max=max(int(cfg["epochs"]), 1),
+            eta_min=float(cfg["learning_rate"]) * 0.01,
+        )
+    if sched_name == "plateau":
+        return torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer,
+            mode="max",
+            factor=0.5,
+            patience=4,
+        )
+    raise ValueError(f"Unknown scheduler '{sched_name}'. Expected one of: none, cosine, plateau.")
 
 
 def _print_cv_summary(
@@ -78,9 +119,22 @@ def run_sequence_cv(
         expected = ", ".join(sorted(DEFAULT_CONFIGS))
         raise ValueError(f"Unknown model_type '{model_type}'. Expected one of: {expected}.")
 
-    cfg = dict(DEFAULT_CONFIGS[model_type])
+    cfg = {**DEFAULT_CONFIGS[model_type], **DEFAULT_TRAIN_CONTROLS}
     if params:
         cfg.update(params)
+
+    loss_scope = str(cfg["loss_scope"])
+    if loss_scope not in {"seq", "center"}:
+        raise ValueError(f"Unknown loss_scope '{loss_scope}'. Expected one of: seq, center.")
+    opt_name = str(cfg["optimizer"])
+    if opt_name not in {"adam", "adamw"}:
+        raise ValueError(f"Unknown optimizer '{opt_name}'. Expected one of: adam, adamw.")
+    sched_name = str(cfg["scheduler"])
+    if sched_name not in {"none", "cosine", "plateau"}:
+        raise ValueError(
+            f"Unknown scheduler '{sched_name}'. Expected one of: none, cosine, plateau."
+        )
+    use_seq_targets = loss_scope == "seq"
 
     target_device = resolve_device(device)
     pin_memory = target_device.type == "cuda"
@@ -98,8 +152,16 @@ def run_sequence_cv(
         fold_seed = seed + fold.fold
         seed_everything(fold_seed)
 
-        train_ds = EcgWindowDataset(fold.X_train, fold.y_train_center, y_seq=fold.y_train_seq)
-        val_ds = EcgWindowDataset(fold.X_val, fold.y_val_center, y_seq=fold.y_val_seq)
+        train_ds = EcgWindowDataset(
+            fold.X_train,
+            fold.y_train_center,
+            y_seq=fold.y_train_seq if use_seq_targets else None,
+        )
+        val_ds = EcgWindowDataset(
+            fold.X_val,
+            fold.y_val_center,
+            y_seq=fold.y_val_seq if use_seq_targets else None,
+        )
 
         train_loader = make_dataloader(
             train_ds,
@@ -117,9 +179,16 @@ def run_sequence_cv(
 
         n_features = int(fold.X_train.shape[2])
         model, model_config = build_sequence_model(model_type, n_features, cfg)
-        cw = class_weights_tensor(train_ds.y_center, device=target_device)
-        loss_fn = SequenceCrossEntropyLoss(weight=cw)
-        optimizer = torch.optim.Adam(model.parameters(), lr=float(cfg["learning_rate"]))
+        loss_fn = build_sequence_loss(
+            str(cfg["loss"]),
+            train_ds.y_center,
+            device=target_device,
+            weight_power=float(cfg["weight_power"]),
+            focal_gamma=float(cfg["focal_gamma"]),
+            label_smoothing=float(cfg["label_smoothing"]),
+        )
+        optimizer = _build_optimizer(model, cfg)
+        scheduler = _build_scheduler(optimizer, cfg)
 
         if verbose:
             print(
@@ -138,6 +207,7 @@ def run_sequence_cv(
             center_idx=center_idx,
             patience=int(cfg["patience"]),
             grad_clip=cfg.get("grad_clip"),
+            scheduler=scheduler,
             checkpoint_path=None,
             model_type=model_type,
             model_config=model_config,
@@ -165,7 +235,7 @@ def run_sequence_cv(
         oof_records_list.append(np.asarray(fold.val_beat_records, dtype=str))
         oof_folds_list.append(np.full(len(val_y), fold.fold, dtype=np.int64))
 
-        del model, optimizer, train_ds, val_ds, train_loader, val_loader
+        del model, optimizer, scheduler, train_ds, val_ds, train_loader, val_loader
         if target_device.type == "cuda":
             torch.cuda.empty_cache()
 
@@ -236,6 +306,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dropout", type=float, default=None)
     parser.add_argument("--patience", type=int, default=None)
     parser.add_argument("--grad-clip", type=float, default=None)
+    parser.add_argument("--loss", choices=["ce", "focal"], default=None)
+    parser.add_argument("--weight-power", type=float, default=None)
+    parser.add_argument("--focal-gamma", type=float, default=None)
+    parser.add_argument("--label-smoothing", type=float, default=None)
+    parser.add_argument("--loss-scope", choices=["seq", "center"], default=None)
+    parser.add_argument("--optimizer", choices=["adam", "adamw"], default=None)
+    parser.add_argument("--weight-decay", type=float, default=None)
+    parser.add_argument("--scheduler", choices=["none", "cosine", "plateau"], default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default=None)
     parser.add_argument("--save-dir", default=None)
@@ -262,6 +340,14 @@ def main(argv: list[str] | None = None) -> dict:
         "dropout": args.dropout,
         "patience": args.patience,
         "grad_clip": args.grad_clip,
+        "loss": args.loss,
+        "weight_power": args.weight_power,
+        "focal_gamma": args.focal_gamma,
+        "label_smoothing": args.label_smoothing,
+        "loss_scope": args.loss_scope,
+        "optimizer": args.optimizer,
+        "weight_decay": args.weight_decay,
+        "scheduler": args.scheduler,
         "filters": args.filters,
         "kernel_size": args.kernel_size,
         "num_blocks": args.num_blocks,
