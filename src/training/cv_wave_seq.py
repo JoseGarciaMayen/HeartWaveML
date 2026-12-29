@@ -67,9 +67,9 @@ def run_wave_sequence_cv(
     verbose: bool = True,
     fold_verbose: bool = False,
 ) -> dict:
-    if temporal_type not in {"tcn", "transformer"}:
+    if temporal_type not in {"tcn", "transformer", "bilstm"}:
         raise ValueError(
-            f"Unknown temporal_type '{temporal_type}'. Expected one of: tcn, transformer."
+            f"Unknown temporal_type '{temporal_type}'. Expected one of: tcn, transformer, bilstm."
         )
 
     cfg: dict = {
@@ -284,7 +284,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run patient-wise GroupKFold CV on DS1 for WaveSeqNet."
     )
-    parser.add_argument("--temporal", choices=["tcn", "transformer"], default="tcn")
+    parser.add_argument("--temporal", choices=["tcn", "transformer", "bilstm"], default="tcn")
     parser.add_argument("--interim-path", default=None)
     parser.add_argument("--feature-mode", choices=["patient_rel", "hybrid"], default="patient_rel")
     parser.add_argument("--window", type=int, default=31)

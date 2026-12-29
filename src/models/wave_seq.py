@@ -68,9 +68,10 @@ class WaveSeqNet(nn.Module):
         max_len: int = 512,
     ) -> None:
         super().__init__()
-        if temporal_type not in {"tcn", "transformer"}:
+        if temporal_type not in {"tcn", "transformer", "bilstm"}:
             raise ValueError(
-                f"Unknown temporal_type '{temporal_type}'. Expected one of: tcn, transformer."
+                f"Unknown temporal_type '{temporal_type}'. "
+                "Expected one of: tcn, transformer, bilstm."
             )
 
         self.wave_encoder = WaveEncoder1D(
@@ -91,7 +92,7 @@ class WaveSeqNet(nn.Module):
                 for i in range(temporal_blocks)
             ]
             self.temporal: nn.Module = nn.Sequential(*blocks)
-        else:
+        elif temporal_type == "transformer":
             if d_model % num_heads != 0:
                 raise ValueError(
                     f"d_model ({d_model}) must be divisible by num_heads ({num_heads})."
@@ -111,6 +112,18 @@ class WaveSeqNet(nn.Module):
                 num_layers=temporal_blocks,
                 enable_nested_tensor=False,
             )
+        else:
+            if d_model % 2 != 0:
+                raise ValueError(f"d_model ({d_model}) must be even for bilstm temporal_type.")
+            self.temporal = nn.LSTM(
+                input_size=d_model,
+                hidden_size=d_model // 2,
+                num_layers=temporal_blocks,
+                batch_first=True,
+                bidirectional=True,
+                dropout=dropout if temporal_blocks > 1 else 0.0,
+            )
+            self.temporal_drop = nn.Dropout(dropout)
 
         self.norm = nn.LayerNorm(d_model)
         self.head = nn.Sequential(
@@ -127,6 +140,9 @@ class WaveSeqNet(nn.Module):
         h = torch.cat([wave_emb, tab_emb], dim=-1)
         if self.temporal_type == "tcn":
             h = self.temporal(h.transpose(1, 2)).transpose(1, 2)
-        else:
+        elif self.temporal_type == "transformer":
             h = self.temporal(self.pos(h))
+        else:
+            lstm_out, _ = self.temporal(h)
+            h = h + self.temporal_drop(lstm_out)
         return self.head(self.norm(h))

@@ -9,7 +9,7 @@ from src.models.factory import build_model, load_model, predict_array
 from src.models.wave_seq import WaveSeqNet
 
 
-@pytest.mark.parametrize("temporal_type,blocks", [("tcn", 3), ("transformer", 2)])
+@pytest.mark.parametrize("temporal_type,blocks", [("tcn", 3), ("transformer", 2), ("bilstm", 2)])
 def test_wave_seq_shapes_determinism_gradients_and_roundtrip(tmp_path, temporal_type, blocks):
     torch.manual_seed(0)
     cfg = {
@@ -73,3 +73,5 @@ def test_wave_seq_validation_errors():
         WaveSeqNet(temporal_type="rnn")
     with pytest.raises(ValueError, match="divisible by num_heads"):
         WaveSeqNet(temporal_type="transformer", wave_dim=15, tab_dim=16, num_heads=4)
+    with pytest.raises(ValueError, match="even"):
+        WaveSeqNet(temporal_type="bilstm", wave_dim=15, tab_dim=16)

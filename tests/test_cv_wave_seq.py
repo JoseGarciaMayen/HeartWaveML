@@ -83,7 +83,7 @@ def test_iter_wave_sequence_folds_scaler_isolation():
     assert checked
 
 
-@pytest.mark.parametrize("temporal_type", ["tcn", "transformer"])
+@pytest.mark.parametrize("temporal_type", ["tcn", "transformer", "bilstm"])
 def test_run_wave_sequence_cv_cpu_and_artifacts(tmp_path, temporal_type):
     csv_path = tmp_path / "wave_interim.csv"
     ds1_total = _write_synthetic_wave_csv(csv_path, n_base=4, sig_len=32)
