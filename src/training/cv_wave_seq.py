@@ -8,6 +8,7 @@ import numpy as np
 import torch
 
 from src.data.cv import iter_wave_sequence_folds, load_ds1_wave_dataset
+from src.data.patient_features import VALID_WAVE_MODES
 from src.models.datasets import WaveSeqBatchLoader
 from src.models.engine import (
     compute_metrics,
@@ -58,6 +59,7 @@ def run_wave_sequence_cv(
     *,
     interim_path: str | Path | None = None,
     feature_mode: str = "patient_rel",
+    wave_mode: str = "raw",
     window: int = 31,
     n_splits: int = 5,
     params: dict | None = None,
@@ -92,6 +94,10 @@ def run_wave_sequence_cv(
             f"Unknown scheduler '{sched_name}'. Expected one of: none, cosine, plateau."
         )
 
+    if wave_mode not in VALID_WAVE_MODES:
+        expected = ", ".join(VALID_WAVE_MODES)
+        raise ValueError(f"Unknown wave_mode '{wave_mode}'. Expected one of: {expected}.")
+
     use_seq_targets = loss_scope == "seq"
     use_amp = bool(cfg["use_amp"])
     target_device = resolve_device(device)
@@ -99,7 +105,9 @@ def run_wave_sequence_cv(
         torch.backends.cudnn.benchmark = True
     center_idx = window // 2
 
-    X_wave, X_tab, y, records, _ = load_ds1_wave_dataset(interim_path, feature_mode=feature_mode)
+    X_wave, X_tab, y, records, _ = load_ds1_wave_dataset(
+        interim_path, feature_mode=feature_mode, wave_mode=wave_mode
+    )
     n_tab = int(X_tab.shape[1])
     in_channels = int(X_wave.shape[1])
 
@@ -169,8 +177,9 @@ def run_wave_sequence_cv(
         if verbose:
             print(
                 f"\n[CV {fold.fold + 1}/{n_splits}] wave_seq_{temporal_type} on {target_device} "
-                f"(val_recs={fold.val_records}, n_train={len(fold.y_train)}, "
-                f"n_val={len(fold.y_val)}, stride={cfg['train_stride']})"
+                f"(wave_mode={wave_mode}, in_ch={in_channels}, val_recs={fold.val_records}, "
+                f"n_train={len(fold.y_train)}, n_val={len(fold.y_val)}, "
+                f"stride={cfg['train_stride']})"
             )
 
         result = fit(
@@ -242,6 +251,7 @@ def run_wave_sequence_cv(
     summary = {
         "model_type": f"wave_seq_{temporal_type}",
         "feature_mode": str(feature_mode),
+        "wave_mode": str(wave_mode),
         "n_features": n_tab,
         "in_channels": in_channels,
         "window": int(window),
@@ -289,6 +299,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--temporal", choices=["tcn", "transformer", "bilstm"], default="tcn")
     parser.add_argument("--interim-path", default=None)
     parser.add_argument("--feature-mode", choices=["patient_rel", "hybrid"], default="patient_rel")
+    parser.add_argument("--wave-mode", choices=list(VALID_WAVE_MODES), default="raw")
     parser.add_argument("--window", type=int, default=31)
     parser.add_argument("--n-splits", type=int, default=5)
     parser.add_argument("--epochs", type=int, default=None)
@@ -350,6 +361,7 @@ def main(argv: list[str] | None = None) -> dict:
         args.temporal,
         interim_path=args.interim_path,
         feature_mode=args.feature_mode,
+        wave_mode=args.wave_mode,
         window=args.window,
         n_splits=args.n_splits,
         params=params,

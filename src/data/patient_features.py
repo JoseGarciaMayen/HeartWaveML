@@ -2,6 +2,20 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from scipy.fft import irfft, next_fast_len, rfft
+
+CWT_FREQS_HZ: tuple[float, ...] = (
+    5.0,
+    7.0710678,
+    10.0,
+    14.1421356,
+    20.0,
+    28.2842712,
+    40.0,
+    56.5685425,
+    80.0,
+)
+VALID_WAVE_MODES: tuple[str, ...] = ("raw", "raw_diff", "raw_cwt_diff")
 
 TEMPLATE_FEATURE_NAMES: tuple[str, ...] = (
     "tmpl_corr_full",
@@ -157,25 +171,102 @@ def build_patient_feature_matrix(
     )
 
 
-def compute_record_normalized_waveforms(waveforms: np.ndarray) -> np.ndarray:
-    """Build 2-channel patient-normalized waveform and median-beat residual: (n, 2, L)."""
+def _record_channel_scale(arr: np.ndarray) -> float:
+    beat_stds = np.std(arr, axis=1)
+    med_std = float(np.median(beat_stds))
+    if med_std > 1e-6:
+        return med_std
+    global_std = float(np.std(arr))
+    return global_std if global_std > 1e-6 else 1.0
+
+
+def compute_record_cwt_waveforms(
+    waveforms: np.ndarray,
+    *,
+    freqs_hz: tuple[float, ...] = CWT_FREQS_HZ,
+    fs: float = 360.0,
+) -> np.ndarray:
+    """Compute zero-phase multiscale Mexican-Hat (Ricker) CWT channels: (n, len(freqs_hz), L)."""
+    w = np.asarray(waveforms, dtype=np.float32)
+    if w.ndim != 2 or w.shape[0] < 1 or w.shape[1] < 10:
+        raise ValueError(f"Expected 2D waveforms with n >= 1 and L >= 10, got shape {w.shape}.")
+    if fs <= 0:
+        raise ValueError(f"fs must be positive, got {fs}.")
+    if len(freqs_hz) == 0:
+        raise ValueError("freqs_hz must not be empty.")
+
+    n, length = w.shape
+    fc = float(np.sqrt(2.0) / (2.0 * np.pi))
+    scales = [fc * float(fs) / float(f) for f in freqs_hz]
+    halves = [max(1, min(int(np.ceil(4.0 * a)), length - 1)) for a in scales]
+    pad = max(halves)
+
+    w_pad = np.pad(w, ((0, 0), (pad, pad)), mode="reflect").astype(np.float32, copy=False)
+    n_fft = next_fast_len(length + 4 * pad)
+    w_fft = rfft(w_pad, n=n_fft, axis=1)
+
+    out = np.empty((n, len(scales), length), dtype=np.float32)
+    for idx, (a, half) in enumerate(zip(scales, halves, strict=True)):
+        u = np.arange(-half, half + 1, dtype=np.float64) / a
+        k = (1.0 - u * u) * np.exp(-0.5 * u * u)
+        k = k - k.mean()
+        norm = float(np.linalg.norm(k))
+        if norm > 1e-12:
+            k = k / norm
+        k_fft = rfft(k.astype(np.float32), n=n_fft)
+        conv = irfft(w_fft * k_fft[None, :], n=n_fft, axis=1)
+        start = pad + half
+        band = conv[:, start : start + length].astype(np.float32, copy=False)
+        scale = _record_channel_scale(band)
+        out[:, idx, :] = np.clip(band / scale, -10.0, 10.0)
+    return out
+
+
+def compute_record_normalized_waveforms(
+    waveforms: np.ndarray,
+    *,
+    wave_mode: str = "raw",
+    fs: float = 360.0,
+) -> np.ndarray:
+    """Build patient-normalized waveform channels for a single record: (n, C, L)."""
+    if wave_mode not in VALID_WAVE_MODES:
+        expected = ", ".join(VALID_WAVE_MODES)
+        raise ValueError(f"Unknown wave_mode '{wave_mode}'. Expected one of: {expected}.")
+
     w = np.asarray(waveforms, dtype=np.float32)
     if w.ndim != 2 or w.shape[0] < 1 or w.shape[1] < 10:
         raise ValueError(f"Expected 2D waveforms with n >= 1 and L >= 10, got shape {w.shape}.")
 
     w_zm = w - w.mean(axis=1, keepdims=True)
-    beat_stds = np.std(w_zm, axis=1)
-    med_std = float(np.median(beat_stds))
-    global_std = float(np.std(w_zm))
-    rec_scale = med_std if med_std > 1e-6 else (global_std if global_std > 1e-6 else 1.0)
+    rec_scale = _record_channel_scale(w_zm)
     w_norm = np.clip(w_zm / rec_scale, -10.0, 10.0).astype(np.float32)
     tmpl = np.median(w_norm, axis=0, keepdims=True)
     w_diff = np.clip(w_norm - tmpl, -10.0, 10.0).astype(np.float32)
-    return np.stack([w_norm, w_diff], axis=1).astype(np.float32, copy=False)
+    if wave_mode == "raw":
+        return np.stack([w_norm, w_diff], axis=1).astype(np.float32, copy=False)
+
+    d1 = np.gradient(w_norm, axis=1).astype(np.float32)
+    d1_norm = np.clip(d1 / _record_channel_scale(d1), -10.0, 10.0).astype(np.float32)
+    base = np.stack([w_norm, w_diff, d1_norm], axis=1).astype(np.float32, copy=False)
+    if wave_mode == "raw_diff":
+        return base
+
+    cwt = compute_record_cwt_waveforms(w_norm, fs=fs)
+    return np.concatenate([base, cwt], axis=1).astype(np.float32, copy=False)
 
 
-def build_patient_waveforms(waveforms: np.ndarray, records: np.ndarray) -> np.ndarray:
-    """Compute 2-channel normalized waveforms independently per patient record."""
+def build_patient_waveforms(
+    waveforms: np.ndarray,
+    records: np.ndarray,
+    *,
+    wave_mode: str = "raw",
+    fs: float = 360.0,
+) -> np.ndarray:
+    """Compute patient-normalized waveform channels independently per record."""
+    if wave_mode not in VALID_WAVE_MODES:
+        expected = ", ".join(VALID_WAVE_MODES)
+        raise ValueError(f"Unknown wave_mode '{wave_mode}'. Expected one of: {expected}.")
+
     w_arr = np.asarray(waveforms, dtype=np.float32)
     rec_arr = np.asarray(records, dtype=str)
     if w_arr.ndim != 2 or w_arr.shape[0] < 1 or w_arr.shape[1] < 10:
@@ -183,8 +274,9 @@ def build_patient_waveforms(waveforms: np.ndarray, records: np.ndarray) -> np.nd
     if len(w_arr) != len(rec_arr):
         raise ValueError(f"Mismatched row counts: waveforms={len(w_arr)}, records={len(rec_arr)}.")
 
-    out = np.empty((len(w_arr), 2, w_arr.shape[1]), dtype=np.float32)
+    channel_counts = {"raw": 2, "raw_diff": 3, "raw_cwt_diff": 3 + len(CWT_FREQS_HZ)}
+    out = np.empty((len(w_arr), channel_counts[wave_mode], w_arr.shape[1]), dtype=np.float32)
     for rec in pd.unique(rec_arr):
         pos = np.flatnonzero(rec_arr == rec)
-        out[pos] = compute_record_normalized_waveforms(w_arr[pos])
+        out[pos] = compute_record_normalized_waveforms(w_arr[pos], wave_mode=wave_mode, fs=fs)
     return out

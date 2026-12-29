@@ -126,3 +126,46 @@ def test_run_wave_sequence_cv_cpu_and_artifacts(tmp_path, temporal_type):
     assert oof["y_true"].shape == (ds1_total,)
     assert np.isfinite(oof["logits"]).all()
     assert set(np.unique(oof["records"]).tolist()).issubset(DS1_RECORDS)
+
+
+def test_run_wave_sequence_cv_cwt_wave_mode(tmp_path):
+    csv_path = tmp_path / "wave_cwt_interim.csv"
+    ds1_total = _write_synthetic_wave_csv(csv_path, n_base=4, sig_len=32)
+    out_dir = tmp_path / "cv_bilstm_cwt"
+
+    summary = run_wave_sequence_cv(
+        "bilstm",
+        interim_path=csv_path,
+        feature_mode="patient_rel",
+        wave_mode="raw_cwt_diff",
+        window=5,
+        n_splits=3,
+        params={
+            "wave_dim": 16,
+            "tab_dim": 16,
+            "temporal_blocks": 2,
+            "num_heads": 4,
+            "ff_dim": 64,
+            "head_units": 16,
+            "epochs": 1,
+            "batch_size": 8,
+            "val_batch_size": 16,
+            "train_stride": 2,
+            "patience": 1,
+            "use_amp": False,
+        },
+        seed=9,
+        device="cpu",
+        save_dir=out_dir,
+        verbose=False,
+    )
+
+    assert summary["n_oof"] == ds1_total
+    assert summary["wave_mode"] == "raw_cwt_diff"
+    loaded = json.loads((out_dir / "cv_summary.json").read_text())
+    assert loaded["wave_mode"] == "raw_cwt_diff"
+    assert loaded["in_channels"] == 12
+
+    oof = np.load(out_dir / "oof_predictions.npz", allow_pickle=False)
+    assert oof["logits"].shape == (ds1_total, 3)
+    assert np.isfinite(oof["logits"]).all()

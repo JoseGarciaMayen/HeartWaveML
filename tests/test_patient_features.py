@@ -4,9 +4,11 @@ import numpy as np
 import pytest
 
 from src.data.patient_features import (
+    CWT_FREQS_HZ,
     TEMPLATE_FEATURE_NAMES,
     build_patient_feature_matrix,
     build_patient_waveforms,
+    compute_record_cwt_waveforms,
     compute_record_normalized_waveforms,
     compute_record_relative_features,
     compute_record_template_features,
@@ -152,3 +154,69 @@ def test_compute_record_normalized_waveforms_and_isolation():
     combined_mod[recs == "201"] *= -10.0
     bw_mod = build_patient_waveforms(combined_mod, recs)
     assert np.array_equal(bw[recs == "101"], bw_mod[recs == "101"])
+
+
+def test_wave_modes_diff_and_cwt_invariance_and_isolation():
+    beats, _ = _synthetic_beats(length=187)
+
+    out_diff = compute_record_normalized_waveforms(beats, wave_mode="raw_diff")
+    assert out_diff.shape == (len(beats), 3, 187)
+    assert out_diff.dtype == np.float32
+    assert np.isfinite(out_diff).all()
+
+    out_cwt = compute_record_normalized_waveforms(beats, wave_mode="raw_cwt_diff")
+    assert out_cwt.shape == (len(beats), 3 + len(CWT_FREQS_HZ), 187)
+    assert out_cwt.dtype == np.float32
+    assert np.isfinite(out_cwt).all()
+
+    out_diff_scaled = compute_record_normalized_waveforms(beats * 4.5 + 3.0, wave_mode="raw_diff")
+    out_cwt_scaled = compute_record_normalized_waveforms(
+        beats * 4.5 + 3.0, wave_mode="raw_cwt_diff"
+    )
+    assert np.allclose(out_diff, out_diff_scaled, atol=1e-4)
+    assert np.allclose(out_cwt, out_cwt_scaled, atol=1e-4)
+
+    beats_b, _ = _synthetic_beats(length=187)
+    combined = np.concatenate([beats, beats_b], axis=0)
+    recs = np.array(["101"] * len(beats) + ["201"] * len(beats_b), dtype=str)
+    bw = build_patient_waveforms(combined, recs, wave_mode="raw_cwt_diff")
+    combined_mod = combined.copy()
+    combined_mod[recs == "201"] *= -10.0
+    bw_mod = build_patient_waveforms(combined_mod, recs, wave_mode="raw_cwt_diff")
+    assert np.array_equal(bw[recs == "101"], bw_mod[recs == "101"])
+
+    with pytest.raises(ValueError, match="Unknown wave_mode"):
+        compute_record_normalized_waveforms(beats, wave_mode="invalid")
+    with pytest.raises(ValueError, match="Unknown wave_mode"):
+        build_patient_waveforms(combined, recs, wave_mode="invalid")
+
+
+def test_compute_record_cwt_waveforms_zero_phase_and_edge_cases():
+    length = 187
+    center = length // 2
+    t = np.arange(length, dtype=np.float32)
+    pulse = np.exp(-0.5 * ((t - center) / 3.0) ** 2)[None, :]
+    cwt = compute_record_cwt_waveforms(pulse)
+    assert cwt.shape == (1, len(CWT_FREQS_HZ), length)
+    assert cwt.dtype == np.float32
+    assert np.isfinite(cwt).all()
+    assert np.all(np.argmax(cwt[0], axis=1) == center)
+
+    # Constant (DC) signal must yield near-zero response across all bandpass scales.
+    const = np.full((3, 60), 7.5, dtype=np.float32)
+    cwt_const = compute_record_cwt_waveforms(const)
+    assert np.allclose(cwt_const, 0.0, atol=1e-5)
+
+    single = compute_record_normalized_waveforms(
+        np.linspace(-1.0, 1.0, 30, dtype=np.float32)[None, :],
+        wave_mode="raw_cwt_diff",
+    )
+    assert single.shape == (1, 3 + len(CWT_FREQS_HZ), 30)
+    assert np.isfinite(single).all()
+
+    zeros = compute_record_normalized_waveforms(
+        np.zeros((4, 30), dtype=np.float32),
+        wave_mode="raw_cwt_diff",
+    )
+    assert zeros.shape == (4, 3 + len(CWT_FREQS_HZ), 30)
+    assert np.isfinite(zeros).all()

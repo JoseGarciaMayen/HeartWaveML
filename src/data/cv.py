@@ -8,7 +8,11 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
-from src.data.patient_features import build_patient_feature_matrix, build_patient_waveforms
+from src.data.patient_features import (
+    VALID_WAVE_MODES,
+    build_patient_feature_matrix,
+    build_patient_waveforms,
+)
 from src.data.splitter import DS1_RECORDS, DS2_RECORDS
 
 DEFAULT_INTERIM_PATH = "data/interim/mitbih_features_only.csv"
@@ -266,12 +270,16 @@ def load_ds1_wave_dataset(
     interim_path: str | Path | None = None,
     *,
     feature_mode: str = "patient_rel",
+    wave_mode: str = "raw",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    """Load DS1 2-channel normalized waveforms and patient-relative tabular features."""
+    """Load DS1 normalized waveforms and patient-relative tabular features."""
     if feature_mode not in {"patient_rel", "hybrid"}:
         raise ValueError(
             f"Unknown feature_mode '{feature_mode}'. Expected one of: patient_rel, hybrid."
         )
+    if wave_mode not in VALID_WAVE_MODES:
+        expected = ", ".join(VALID_WAVE_MODES)
+        raise ValueError(f"Unknown wave_mode '{wave_mode}'. Expected one of: {expected}.")
     if DS1_RECORDS & DS2_RECORDS:
         raise ValueError("DS1_RECORDS and DS2_RECORDS must be disjoint.")
 
@@ -295,7 +303,7 @@ def load_ds1_wave_dataset(
     y = df["class"].to_numpy(dtype=np.int64)
     records = df["record"].to_numpy(dtype=str)
 
-    X_wave = build_patient_waveforms(waveforms, records)
+    X_wave = build_patient_waveforms(waveforms, records, wave_mode=wave_mode)
     X_tab, feat_cols = build_patient_feature_matrix(
         X_base, waveforms, records, base_cols, feature_mode=feature_mode
     )
