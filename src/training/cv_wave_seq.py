@@ -8,7 +8,11 @@ import numpy as np
 import torch
 
 from src.data.cv import iter_wave_sequence_folds, load_ds1_wave_dataset
-from src.data.patient_features import VALID_PATIENT_FEATURE_MODES, VALID_WAVE_MODES
+from src.data.patient_features import (
+    TEMPLATE_FEATURE_NAMES,
+    VALID_PATIENT_FEATURE_MODES,
+    VALID_WAVE_MODES,
+)
 from src.models.datasets import WaveSeqBatchLoader
 from src.models.engine import (
     compute_metrics,
@@ -52,6 +56,8 @@ DEFAULT_WAVE_SEQ_CONFIG: dict[str, int | float | str | bool] = {
     "weight_decay": 1e-2,
     "scheduler": "cosine",
     "use_amp": True,
+    "ref_drop_prob": 0.0,
+    "ref_shift_prob": 0.0,
 }
 
 
@@ -102,6 +108,10 @@ def run_wave_sequence_cv(
         expected = ", ".join(VALID_WAVE_MODES)
         raise ValueError(f"Unknown wave_mode '{wave_mode}'. Expected one of: {expected}.")
 
+    ref_drop_prob = float(cfg["ref_drop_prob"])
+    ref_shift_prob = float(cfg["ref_shift_prob"])
+    use_ref_aug = ref_drop_prob > 0.0 or ref_shift_prob > 0.0
+
     use_seq_targets = loss_scope == "seq"
     use_amp = bool(cfg["use_amp"])
     target_device = resolve_device(device)
@@ -114,6 +124,12 @@ def run_wave_sequence_cv(
     )
     n_tab = int(X_tab.shape[1])
     in_channels = int(X_wave.shape[1])
+    morph_rel_indices = [i for i, c in enumerate(feature_cols) if c.endswith("_rel")]
+    tmpl_indices = (
+        [feature_cols.index(c) for c in TEMPLATE_FEATURE_NAMES]
+        if all(c in feature_cols for c in TEMPLATE_FEATURE_NAMES)
+        else []
+    )
 
     fold_results: list[dict] = []
     oof_logits_list: list[np.ndarray] = []
@@ -127,6 +143,7 @@ def run_wave_sequence_cv(
         fold_seed = seed + fold.fold
         seed_everything(fold_seed)
 
+        assert fold.scaler is not None
         train_loader = WaveSeqBatchLoader(
             fold.X_train_wave,
             fold.X_train_tab,
@@ -138,6 +155,12 @@ def run_wave_sequence_cv(
             seed=fold_seed,
             use_seq_targets=use_seq_targets,
             stride=int(cfg["train_stride"]),
+            ref_drop_prob=ref_drop_prob,
+            ref_shift_prob=ref_shift_prob,
+            morph_rel_indices=morph_rel_indices if use_ref_aug else None,
+            tmpl_indices=tmpl_indices if use_ref_aug else None,
+            scaler_mean=fold.scaler.mean_ if use_ref_aug else None,
+            scaler_scale=fold.scaler.scale_ if use_ref_aug else None,
         )
         val_loader = WaveSeqBatchLoader(
             fold.X_val_wave,
@@ -351,6 +374,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--temporal-blocks", type=int, default=None)
     parser.add_argument("--wave-dim", type=int, default=None)
     parser.add_argument("--tab-dim", type=int, default=None)
+    parser.add_argument("--ref-drop-prob", type=float, default=None)
+    parser.add_argument("--ref-shift-prob", type=float, default=None)
     parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default=None)
@@ -383,6 +408,8 @@ def main(argv: list[str] | None = None) -> dict:
         "temporal_blocks": args.temporal_blocks,
         "wave_dim": args.wave_dim,
         "tab_dim": args.tab_dim,
+        "ref_drop_prob": args.ref_drop_prob,
+        "ref_shift_prob": args.ref_shift_prob,
     }
     params = {k: v for k, v in overrides.items() if v is not None}
     if args.no_amp:

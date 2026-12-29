@@ -155,6 +155,91 @@ class WaveSeqWindowDataset(Dataset):
         return xw, xt, yc
 
 
+def _safe_pearson_corr_torch(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    a0 = a - a.mean(dim=-1, keepdim=True)
+    b0 = b - b.mean(dim=-1, keepdim=True)
+    a_norm = torch.linalg.vector_norm(a0, dim=-1)
+    b_norm = torch.linalg.vector_norm(b0, dim=-1, keepdim=True)
+    denom = a_norm * b_norm
+    both_zero = (a_norm < 1e-8) & (b_norm < 1e-8)
+    valid = (a_norm >= 1e-8) & (b_norm >= 1e-8)
+    dot = (a0 * b0.unsqueeze(1)).sum(dim=-1)
+    corr = torch.where(
+        valid,
+        dot / denom.clamp_min(1e-8),
+        torch.where(both_zero, torch.ones_like(dot), torch.zeros_like(dot)),
+    )
+    return corr.clamp(-1.0, 1.0)
+
+
+def compute_template_features_torch(w_norm: torch.Tensor, tmpl: torch.Tensor) -> torch.Tensor:
+    """Compute 15 matched-filter template features for (B, W, L) against (B, L) reference."""
+    if w_norm.ndim != 3:
+        raise ValueError(f"Expected w_norm to be 3D (B, W, L), got shape {tuple(w_norm.shape)}.")
+    if tmpl.ndim != 2 or tmpl.shape != (w_norm.shape[0], w_norm.shape[2]):
+        raise ValueError(
+            f"Expected tmpl shape {(w_norm.shape[0], w_norm.shape[2])}, got {tuple(tmpl.shape)}."
+        )
+    length = w_norm.shape[2]
+    if length < 10:
+        raise ValueError(f"Expected waveform length L >= 10, got {length}.")
+
+    orig_dtype = w_norm.dtype
+    w_zm = w_norm.float()
+    w_zm = w_zm - w_zm.mean(dim=-1, keepdim=True)
+    t_zm = tmpl.float()
+    t_zm = t_zm - t_zm.mean(dim=-1, keepdim=True)
+
+    p_end = max(2, int(round(length * 65 / 187)))
+    qrs_end = max(p_end + 2, min(length - 2, int(round(length * 122 / 187))))
+    regions = [(0, length), (0, p_end), (p_end, qrs_end), (qrs_end, length)]
+
+    cols: list[torch.Tensor] = []
+    corr_full: torch.Tensor | None = None
+    corr_p: torch.Tensor | None = None
+    corr_qrs: torch.Tensor | None = None
+
+    for idx, (start, end) in enumerate(regions):
+        seg = w_zm[..., start:end]
+        t_seg = t_zm[:, start:end]
+        corr = _safe_pearson_corr_torch(seg, t_seg)
+        t_l2 = torch.linalg.vector_norm(t_seg, dim=-1, keepdim=True) + 1e-6
+        l2 = torch.log1p(torch.linalg.vector_norm(seg - t_seg.unsqueeze(1), dim=-1) / t_l2).clamp(
+            0.0, 10.0
+        )
+        t_std = torch.std(t_seg, dim=-1, correction=0, keepdim=True) + 1e-6
+        amp_ratio = torch.log((torch.std(seg, dim=-1, correction=0) + 1e-6) / t_std).clamp(
+            -5.0, 5.0
+        )
+        cols.extend([corr, l2, amp_ratio])
+        if idx == 0:
+            corr_full = corr
+        elif idx == 1:
+            corr_p = corr
+        elif idx == 2:
+            corr_qrs = corr
+
+    assert corr_full is not None and corr_p is not None and corr_qrs is not None
+    qrs_minus_p_corr = corr_qrs - corr_p
+
+    max_xcorr = corr_full.clone()
+    for shift in (-4, -2, 2, 4):
+        if abs(shift) < length // 4:
+            if shift > 0:
+                c = _safe_pearson_corr_torch(w_zm[..., shift:], t_zm[:, :-shift])
+            else:
+                s = -shift
+                c = _safe_pearson_corr_torch(w_zm[..., :-s], t_zm[:, s:])
+            max_xcorr = torch.maximum(max_xcorr, c)
+
+    center = length // 2
+    t_full_std = torch.std(t_zm, dim=-1, correction=0, keepdim=True) + 1e-6
+    peak_diff = ((w_zm[..., center] - t_zm[:, center : center + 1]) / t_full_std).clamp(-10.0, 10.0)
+
+    cols.extend([qrs_minus_p_corr, max_xcorr, peak_diff])
+    return torch.stack(cols, dim=-1).to(orig_dtype)
+
+
 class WaveSeqBatchLoader:
     """Device-resident batch loader gathering WaveSeqNet windows directly on target device."""
 
@@ -171,11 +256,22 @@ class WaveSeqBatchLoader:
         seed: int = 42,
         use_seq_targets: bool = True,
         stride: int = 1,
+        ref_drop_prob: float = 0.0,
+        ref_shift_prob: float = 0.0,
+        morph_rel_indices: list[int] | None = None,
+        tmpl_indices: list[int] | None = None,
+        scaler_mean: np.ndarray | None = None,
+        scaler_scale: np.ndarray | None = None,
     ) -> None:
         if batch_size < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")
         if stride < 1:
             raise ValueError(f"stride must be >= 1, got {stride}")
+        if not (0.0 <= ref_drop_prob <= 1.0) or not (0.0 <= ref_shift_prob <= 1.0):
+            raise ValueError("ref_drop_prob and ref_shift_prob must be in [0.0, 1.0].")
+        if ref_drop_prob + ref_shift_prob > 1.0:
+            raise ValueError("ref_drop_prob + ref_shift_prob must be <= 1.0.")
+
         dev = torch.device(device)
         self.waveforms = torch.as_tensor(waveforms, dtype=torch.float32, device=dev)
         self.features = torch.as_tensor(features, dtype=torch.float32, device=dev)
@@ -186,7 +282,96 @@ class WaveSeqBatchLoader:
         self.shuffle = bool(shuffle)
         self.use_seq_targets = bool(use_seq_targets)
         self.stride = int(stride)
+        self.ref_drop_prob = float(ref_drop_prob)
+        self.ref_shift_prob = float(ref_shift_prob)
         self._generator = torch.Generator().manual_seed(int(seed))
+
+        m_idx = list(morph_rel_indices) if morph_rel_indices else []
+        t_idx = list(tmpl_indices) if tmpl_indices else []
+        if (self.ref_drop_prob > 0.0 or self.ref_shift_prob > 0.0) and self.waveforms.shape[1] < 2:
+            raise ValueError("Reference augmentation requires waveforms with at least 2 channels.")
+        if self.ref_shift_prob > 0.0 and t_idx and len(t_idx) != 15:
+            raise ValueError(f"Expected 15 tmpl_indices for ref_shift, got {len(t_idx)}.")
+        if self.ref_shift_prob > 0.0 and (m_idx or t_idx):
+            if scaler_mean is None or scaler_scale is None:
+                raise ValueError(
+                    "ref_shift_prob > 0 with morph_rel_indices or tmpl_indices requires "
+                    "scaler_mean and scaler_scale."
+                )
+
+        self._morph_idx = torch.tensor(m_idx, dtype=torch.long, device=dev) if m_idx else None
+        self._tmpl_idx = torch.tensor(t_idx, dtype=torch.long, device=dev) if t_idx else None
+        drop_cols = m_idx + t_idx
+        self._drop_idx = (
+            torch.tensor(drop_cols, dtype=torch.long, device=dev) if drop_cols else None
+        )
+
+        if scaler_mean is not None and scaler_scale is not None:
+            mean_arr = np.asarray(scaler_mean, dtype=np.float32)
+            scale_arr = np.asarray(scaler_scale, dtype=np.float32)
+            safe_scale = np.where(scale_arr > 0.0, scale_arr, 1.0).astype(np.float32)
+            mean_t = torch.as_tensor(mean_arr, dtype=torch.float32, device=dev)
+            scale_t = torch.as_tensor(safe_scale, dtype=torch.float32, device=dev)
+            self._m_mean = mean_t[self._morph_idx] if self._morph_idx is not None else None
+            self._m_scale = scale_t[self._morph_idx] if self._morph_idx is not None else None
+            self._t_mean = mean_t[self._tmpl_idx] if self._tmpl_idx is not None else None
+            self._t_scale = scale_t[self._tmpl_idx] if self._tmpl_idx is not None else None
+        else:
+            self._m_mean = None
+            self._m_scale = None
+            self._t_mean = None
+            self._t_scale = None
+
+    def _apply_ref_augmentation(self, xw: torch.Tensor, xt: torch.Tensor) -> None:
+        bsz, win = xw.shape[0], xw.shape[1]
+        u = torch.rand(bsz, generator=self._generator)
+
+        if self.ref_drop_prob > 0.0:
+            drop_mask = u < self.ref_drop_prob
+            if bool(drop_mask.any()):
+                drop_idx = drop_mask.nonzero(as_tuple=True)[0].to(self.device)
+                xw[drop_idx, :, 1, :] = 0.0
+                if self._drop_idx is not None:
+                    xt[drop_idx[:, None], :, self._drop_idx[None, :]] = 0.0
+
+        if self.ref_shift_prob > 0.0:
+            shift_mask = (u >= self.ref_drop_prob) & (u < self.ref_drop_prob + self.ref_shift_prob)
+            if bool(shift_mask.any()):
+                shift_idx = shift_mask.nonzero(as_tuple=True)[0].to(self.device)
+                k_count = int(shift_idx.numel())
+                diff_energy = xw[shift_idx, :, 1, :].pow(2).mean(dim=-1)
+                k_top = min(3, win)
+                top_idx = torch.topk(diff_energy, k=k_top, dim=1).indices
+                choice = torch.randint(0, k_top, (k_count,), generator=self._generator).to(
+                    self.device
+                )
+                arange_k = torch.arange(k_count, device=self.device)
+                r_pos = top_idx[arange_k, choice]
+
+                ref_wave = xw[shift_idx, r_pos, 0, :]
+                w_norm_sub = xw[shift_idx, :, 0, :]
+                xw[shift_idx, :, 1, :] = torch.clamp(
+                    w_norm_sub - ref_wave.unsqueeze(1), -10.0, 10.0
+                )
+
+                if self._morph_idx is not None:
+                    assert self._m_mean is not None and self._m_scale is not None
+                    xt_m_std = xt[shift_idx][:, :, self._morph_idx]
+                    xt_m_raw = xt_m_std * self._m_scale + self._m_mean
+                    ref_m = xt_m_raw[arange_k, r_pos, :]
+                    new_m_raw = torch.clamp(xt_m_raw - ref_m.unsqueeze(1), -10.0, 10.0)
+                    new_m_std = (new_m_raw - self._m_mean) / self._m_scale
+                    xt_sub = xt[shift_idx]
+                    xt_sub[:, :, self._morph_idx] = new_m_std
+                    xt[shift_idx] = xt_sub
+
+                if self._tmpl_idx is not None:
+                    assert self._t_mean is not None and self._t_scale is not None
+                    new_t_raw = compute_template_features_torch(w_norm_sub, ref_wave)
+                    new_t_std = (new_t_raw - self._t_mean) / self._t_scale
+                    xt_sub = xt[shift_idx]
+                    xt_sub[:, :, self._tmpl_idx] = new_t_std
+                    xt[shift_idx] = xt_sub
 
     def __len__(self) -> int:
         n = len(self.y_center)
@@ -213,12 +398,15 @@ class WaveSeqBatchLoader:
         else:
             order = base_idx.to(self.device)
 
+        use_ref_aug = self.shuffle and (self.ref_drop_prob > 0.0 or self.ref_shift_prob > 0.0)
         for start in range(0, len(order), self.batch_size):
             b_idx = order[start : start + self.batch_size]
             w_idx = self.window_idxs[b_idx]
             xw = self.waveforms[w_idx]
             xt = self.features[w_idx]
             yc = self.y_center[b_idx]
+            if use_ref_aug:
+                self._apply_ref_augmentation(xw, xt)
             if self.use_seq_targets:
                 yield xw, xt, yc, self.y_center[w_idx]
             else:

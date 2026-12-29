@@ -225,3 +225,62 @@ def test_run_wave_sequence_cv_save_folds(tmp_path):
         assert len(extra["feature_cols"]) == 19
         assert len(extra["scaler_mean"]) == 19
         assert len(extra["scaler_scale"]) == 19
+
+
+def _write_synthetic_rr_wave_csv(path, n_morph: int = 3, sig_len: int = 32) -> int:
+    from src.data.patient_features import RR_BASE_COLS
+
+    rng = np.random.default_rng(23)
+    ds1_recs = sorted(DS1_RECORDS)[:6]
+    rows: list[dict] = []
+    for rec in ds1_recs:
+        for i in range(18):
+            row = {f"sample_{j}": float(rng.normal()) for j in range(sig_len)}
+            for j in range(n_morph):
+                row[f"m{j}"] = float(rng.normal())
+            for col in RR_BASE_COLS:
+                row[col] = float(rng.uniform(0.5, 1.2))
+            row["class"] = i % 3
+            row["record"] = rec
+            rows.append(row)
+    pd.DataFrame(rows).to_csv(path, index=False)
+    return len(rows)
+
+
+def test_run_wave_sequence_cv_q80_and_ref_aug(tmp_path):
+    csv_path = tmp_path / "rr_wave_cv.csv"
+    ds1_total = _write_synthetic_rr_wave_csv(csv_path, n_morph=3, sig_len=32)
+    out_dir = tmp_path / "cv_q80_ref_aug"
+    summary = run_wave_sequence_cv(
+        "transformer",
+        interim_path=csv_path,
+        feature_mode="patient_rel_q80",
+        wave_mode="raw",
+        window=5,
+        n_splits=3,
+        params={
+            "wave_dim": 16,
+            "tab_dim": 16,
+            "temporal_blocks": 2,
+            "num_heads": 4,
+            "ff_dim": 64,
+            "head_units": 16,
+            "epochs": 1,
+            "batch_size": 8,
+            "val_batch_size": 16,
+            "train_stride": 2,
+            "patience": 1,
+            "use_amp": False,
+            "ref_drop_prob": 0.15,
+            "ref_shift_prob": 0.05,
+        },
+        seed=5,
+        device="cpu",
+        save_dir=out_dir,
+        save_folds=True,
+        verbose=False,
+    )
+    assert summary["n_oof"] == ds1_total
+    assert summary["in_channels"] == 2
+    assert summary["n_features"] == 3 + 15 + 10
+    assert (out_dir / "folds" / "fold_0.pt").exists()

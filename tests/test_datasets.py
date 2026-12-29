@@ -4,11 +4,13 @@ import numpy as np
 import pandas as pd
 import torch
 
+from src.data.patient_features import compute_record_template_features
 from src.models.datasets import (
     BeatDataset,
     EcgWindowDataset,
     WaveSeqBatchLoader,
     WaveSeqWindowDataset,
+    compute_template_features_torch,
     make_dataloader,
 )
 
@@ -170,3 +172,129 @@ def test_wave_seq_batch_loader_stride_shapes_and_reproducibility():
     assert all(len(b) == 3 for b in ba)
     for x1, x2 in zip(ba, bb, strict=True):
         assert all(torch.equal(t1, t2) for t1, t2 in zip(x1, x2, strict=True))
+
+
+def test_compute_template_features_torch_parity():
+    rng = np.random.default_rng(42)
+    t = np.linspace(0.0, 1.0, 187, dtype=np.float32)
+    p_wave = 0.25 * np.exp(-0.5 * ((t - 0.18) / 0.03) ** 2)
+    qrs = 1.5 * np.exp(-0.5 * ((t - 0.50) / 0.025) ** 2) - 0.35 * np.exp(
+        -0.5 * ((t - 0.54) / 0.015) ** 2
+    )
+    t_wave = 0.35 * np.exp(-0.5 * ((t - 0.80) / 0.05) ** 2)
+
+    # Include tiny realistic baseline variation so non-zero beats are not float32-flat in P-region.
+    def noise() -> np.ndarray:
+        return rng.normal(scale=1e-3, size=187).astype(np.float32)
+
+    normal = p_wave + qrs + t_wave + noise()
+    s_like = (-1.1 * p_wave) + qrs + t_wave + noise()
+    v_like = (-1.2 * qrs) + t_wave + noise()
+    zeros = np.zeros_like(normal)
+    beats = np.stack([normal, s_like, v_like, zeros], axis=0).astype(np.float32)
+
+    refs = np.stack([normal, v_like, zeros], axis=0).astype(np.float32)
+    w_batch = np.broadcast_to(beats[None, :, :], (len(refs), len(beats), 187)).copy()
+    got = compute_template_features_torch(torch.from_numpy(w_batch), torch.from_numpy(refs)).numpy()
+
+    for b_idx, ref in enumerate(refs):
+        expected = compute_record_template_features(beats, template=ref)
+        assert np.allclose(got[b_idx], expected, atol=1e-4)
+
+
+def test_wave_seq_batch_loader_ref_dropout_and_shift():
+    rng = np.random.default_rng(31)
+    n, length = 8, 40
+    # Layout: [m0_rel, m1_rel, tmpl_0..tmpl_14, rr_0, rr_1]
+    waves = rng.normal(size=(n, 2, length)).astype(np.float32)
+    waves[2, 1] *= 5.0
+    feats = rng.normal(size=(n, 2 + 15 + 2)).astype(np.float32)
+    y = np.arange(n, dtype=np.int64) % 3
+    win_idxs = np.clip(np.arange(n)[:, None] + np.arange(-2, 3)[None, :], 0, n - 1)
+    mean = rng.normal(scale=0.1, size=19).astype(np.float32)
+    scale = rng.uniform(0.5, 2.0, size=19).astype(np.float32)
+    morph_idx = [0, 1]
+    tmpl_idx = list(range(2, 17))
+    rr_idx = [17, 18]
+
+    waves_orig = waves.copy()
+    feats_orig = feats.copy()
+
+    # Reference dropout zeroes w_diff, morph_rel, tmpl while keeping w_norm and rr_phys.
+    drop_loader = WaveSeqBatchLoader(
+        waves,
+        feats,
+        y,
+        win_idxs,
+        batch_size=4,
+        shuffle=True,
+        seed=5,
+        use_seq_targets=False,
+        ref_drop_prob=1.0,
+        ref_shift_prob=0.0,
+        morph_rel_indices=morph_idx,
+        tmpl_indices=tmpl_idx,
+        scaler_mean=mean,
+        scaler_scale=scale,
+    )
+    for xw, xt, _ in drop_loader:
+        assert torch.all(xw[:, :, 1, :] == 0.0)
+        assert torch.all(xt[:, :, morph_idx + tmpl_idx] == 0.0)
+    assert np.array_equal(drop_loader.waveforms.numpy(), waves_orig)
+    assert np.array_equal(drop_loader.features.numpy(), feats_orig)
+
+    # Reference shift recomputes w_diff, morph_rel, and tmpl exactly; keeps rr_phys untouched.
+    shift_loader = WaveSeqBatchLoader(
+        waves,
+        feats,
+        y,
+        win_idxs,
+        batch_size=4,
+        shuffle=True,
+        seed=9,
+        use_seq_targets=False,
+        ref_drop_prob=0.0,
+        ref_shift_prob=1.0,
+        morph_rel_indices=morph_idx,
+        tmpl_indices=tmpl_idx,
+        scaler_mean=mean,
+        scaler_scale=scale,
+    )
+    xw_s, xt_s, _ = next(iter(shift_loader))
+    for b in range(xw_s.shape[0]):
+        diff_norms = xw_s[b, :, 1, :].abs().sum(dim=-1)
+        r_pos = int(torch.argmin(diff_norms).item())
+        ref_wave = xw_s[b, r_pos, 0, :]
+        expected_diff = torch.clamp(xw_s[b, :, 0, :] - ref_wave.unsqueeze(0), -10.0, 10.0)
+        assert torch.allclose(xw_s[b, :, 1, :], expected_diff, atol=1e-5)
+
+        exp_tmpl = compute_record_template_features(
+            xw_s[b, :, 0, :].numpy(), template=ref_wave.numpy()
+        )
+        exp_tmpl_std = (exp_tmpl - mean[tmpl_idx]) / scale[tmpl_idx]
+        assert np.allclose(xt_s[b, :, tmpl_idx].numpy(), exp_tmpl_std, atol=1e-4)
+
+        m_raw = xt_s[b, :, morph_idx].numpy() * scale[morph_idx] + mean[morph_idx]
+        assert np.allclose(m_raw[r_pos], 0.0, atol=1e-5)
+
+    # Augmentation is strictly disabled when shuffle=False.
+    eval_loader = WaveSeqBatchLoader(
+        waves,
+        feats,
+        y,
+        win_idxs,
+        batch_size=8,
+        shuffle=False,
+        use_seq_targets=False,
+        ref_drop_prob=1.0,
+        morph_rel_indices=morph_idx,
+        tmpl_indices=tmpl_idx,
+        scaler_mean=mean,
+        scaler_scale=scale,
+    )
+    xw_e, xt_e, _ = next(iter(eval_loader))
+    assert np.array_equal(xw_e.numpy(), waves_orig[win_idxs])
+    assert np.array_equal(xt_e[:, :, rr_idx].numpy(), feats_orig[win_idxs][:, :, rr_idx])
+    assert np.array_equal(xt_e.numpy(), feats_orig[win_idxs])
+    assert np.array_equal(shift_loader.waveforms.numpy(), waves_orig)
+    assert np.array_equal(shift_loader.features.numpy(), feats_orig)
