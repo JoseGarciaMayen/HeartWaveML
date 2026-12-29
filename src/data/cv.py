@@ -9,6 +9,7 @@ import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
 from src.data.patient_features import (
+    VALID_PATIENT_FEATURE_MODES,
     VALID_WAVE_MODES,
     build_patient_feature_matrix,
     build_patient_waveforms,
@@ -17,7 +18,7 @@ from src.data.splitter import DS1_RECORDS, DS2_RECORDS
 
 DEFAULT_INTERIM_PATH = "data/interim/mitbih_features_only.csv"
 DEFAULT_FULL_INTERIM_PATH = "data/interim/mitbih_features.csv"
-VALID_FEATURE_MODES = ("base", "patient_rel", "hybrid")
+VALID_FEATURE_MODES = ("base",) + VALID_PATIENT_FEATURE_MODES
 
 
 @dataclass
@@ -277,10 +278,9 @@ def load_ds1_wave_dataset(
     wave_mode: str = "raw",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
     """Load DS1 normalized waveforms and patient-relative tabular features."""
-    if feature_mode not in {"patient_rel", "hybrid"}:
-        raise ValueError(
-            f"Unknown feature_mode '{feature_mode}'. Expected one of: patient_rel, hybrid."
-        )
+    if feature_mode not in VALID_PATIENT_FEATURE_MODES:
+        expected = ", ".join(VALID_PATIENT_FEATURE_MODES)
+        raise ValueError(f"Unknown feature_mode '{feature_mode}'. Expected one of: {expected}.")
     if wave_mode not in VALID_WAVE_MODES:
         expected = ", ".join(VALID_WAVE_MODES)
         raise ValueError(f"Unknown wave_mode '{wave_mode}'. Expected one of: {expected}.")

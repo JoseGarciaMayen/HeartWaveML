@@ -304,6 +304,22 @@ def load_checkpoint(path: str | Path, device: str | torch.device = "cpu") -> dic
     return torch.load(path, map_location=device, weights_only=True)
 
 
+def apply_saved_scaler(X: np.ndarray, extra: dict) -> np.ndarray:
+    """Scale features using mean and scale vectors saved inside a fold checkpoint."""
+    x_arr = np.asarray(X, dtype=np.float64)
+    mean = np.asarray(extra["scaler_mean"], dtype=np.float64)
+    scale = np.asarray(extra["scaler_scale"], dtype=np.float64)
+    if x_arr.ndim != 2:
+        raise ValueError(f"Expected 2D feature matrix, got shape {x_arr.shape}.")
+    if mean.ndim != 1 or scale.ndim != 1 or len(mean) != len(scale) or len(mean) != x_arr.shape[1]:
+        raise ValueError(
+            f"Scaler shape mismatch: X has {x_arr.shape[1]} features, "
+            f"mean={mean.shape}, scale={scale.shape}."
+        )
+    safe_scale = np.where(scale > 0.0, scale, 1.0)
+    return ((x_arr - mean[None, :]) / safe_scale[None, :]).astype(np.float32)
+
+
 def _log_clearml_epoch(epoch: int, row: dict[str, float], clearml_task=None) -> None:
     task = clearml_task
     if task is None:

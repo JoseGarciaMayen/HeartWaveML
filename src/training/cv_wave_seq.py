@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from src.data.cv import iter_wave_sequence_folds, load_ds1_wave_dataset
-from src.data.patient_features import VALID_WAVE_MODES
+from src.data.patient_features import VALID_PATIENT_FEATURE_MODES, VALID_WAVE_MODES
 from src.models.datasets import WaveSeqBatchLoader
 from src.models.engine import (
     compute_metrics,
@@ -324,7 +324,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--temporal", choices=["tcn", "transformer", "bilstm"], default="tcn")
     parser.add_argument("--interim-path", default=None)
-    parser.add_argument("--feature-mode", choices=["patient_rel", "hybrid"], default="patient_rel")
+    parser.add_argument(
+        "--feature-mode",
+        choices=list(VALID_PATIENT_FEATURE_MODES),
+        default="patient_rel",
+    )
     parser.add_argument("--wave-mode", choices=list(VALID_WAVE_MODES), default="raw")
     parser.add_argument("--window", type=int, default=31)
     parser.add_argument("--n-splits", type=int, default=5)

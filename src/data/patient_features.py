@@ -16,6 +16,7 @@ CWT_FREQS_HZ: tuple[float, ...] = (
     80.0,
 )
 VALID_WAVE_MODES: tuple[str, ...] = ("raw", "raw_diff", "raw_cwt_diff")
+VALID_PATIENT_FEATURE_MODES: tuple[str, ...] = ("patient_rel", "hybrid")
 
 TEMPLATE_FEATURE_NAMES: tuple[str, ...] = (
     "tmpl_corr_full",
@@ -48,15 +49,25 @@ def _safe_pearson_corr(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.clip(corr, -1.0, 1.0).astype(np.float32)
 
 
-def compute_record_template_features(waveforms: np.ndarray) -> np.ndarray:
-    """Compute unsupervised matched-filter similarity features against the record median beat."""
+def compute_record_template_features(
+    waveforms: np.ndarray,
+    *,
+    template: np.ndarray | None = None,
+) -> np.ndarray:
+    """Compute matched-filter similarity features against the record median or custom template."""
     w = np.asarray(waveforms, dtype=np.float32)
     if w.ndim != 2 or w.shape[0] < 1 or w.shape[1] < 10:
         raise ValueError(f"Expected 2D waveforms with n >= 1 and L >= 10, got shape {w.shape}.")
 
     length = w.shape[1]
     w_zm = w - w.mean(axis=1, keepdims=True)
-    tmpl = np.median(w_zm, axis=0)
+    if template is None:
+        tmpl = np.median(w_zm, axis=0)
+    else:
+        t_arr = np.asarray(template, dtype=np.float32)
+        if t_arr.ndim != 1 or t_arr.shape[0] != length:
+            raise ValueError(f"Expected 1D template shape ({length},), got {t_arr.shape}.")
+        tmpl = t_arr - t_arr.mean()
 
     p_end = max(2, int(round(length * 65 / 187)))
     qrs_end = max(p_end + 2, min(length - 2, int(round(length * 122 / 187))))
@@ -112,7 +123,11 @@ def compute_record_template_features(waveforms: np.ndarray) -> np.ndarray:
     return np.column_stack(cols).astype(np.float32, copy=False)
 
 
-def compute_record_relative_features(X_base: np.ndarray) -> np.ndarray:
+def compute_record_relative_features(
+    X_base: np.ndarray,
+    *,
+    center: np.ndarray | None = None,
+) -> np.ndarray:
     """Robustly normalize features within a single patient record using median and MAD."""
     x = np.asarray(X_base, dtype=np.float32)
     if x.ndim != 2 or x.shape[0] < 1:
@@ -122,7 +137,20 @@ def compute_record_relative_features(X_base: np.ndarray) -> np.ndarray:
     mad = np.median(np.abs(x - med), axis=0, keepdims=True)
     std = np.std(x, axis=0, keepdims=True)
     scale = np.where(mad > 1e-6, 1.4826 * mad, np.where(std > 1e-6, std, 1.0))
-    return np.clip((x - med) / scale, -10.0, 10.0).astype(np.float32)
+
+    if center is None:
+        ref = med
+    else:
+        c_arr = np.asarray(center, dtype=np.float32)
+        if c_arr.ndim == 1 and c_arr.shape[0] == x.shape[1]:
+            ref = c_arr[None, :]
+        elif c_arr.ndim == 2 and c_arr.shape == (1, x.shape[1]):
+            ref = c_arr
+        else:
+            raise ValueError(
+                f"Expected center shape ({x.shape[1]},) or (1, {x.shape[1]}), got {c_arr.shape}."
+            )
+    return np.clip((x - ref) / scale, -10.0, 10.0).astype(np.float32)
 
 
 def build_patient_feature_matrix(
@@ -133,11 +161,10 @@ def build_patient_feature_matrix(
     *,
     feature_mode: str = "patient_rel",
 ) -> tuple[np.ndarray, list[str]]:
-    """Build patient-relative or hybrid feature matrix with zero cross-record leakage."""
-    if feature_mode not in {"patient_rel", "hybrid"}:
-        raise ValueError(
-            f"Unknown feature_mode '{feature_mode}'. Expected one of: patient_rel, hybrid."
-        )
+    """Build patient-normalized feature matrices with zero cross-record leakage."""
+    if feature_mode not in VALID_PATIENT_FEATURE_MODES:
+        expected = ", ".join(VALID_PATIENT_FEATURE_MODES)
+        raise ValueError(f"Unknown feature_mode '{feature_mode}'. Expected one of: {expected}.")
 
     x_arr = np.asarray(X_base, dtype=np.float32)
     w_arr = np.asarray(waveforms, dtype=np.float32)
@@ -227,6 +254,7 @@ def compute_record_normalized_waveforms(
     *,
     wave_mode: str = "raw",
     fs: float = 360.0,
+    template: np.ndarray | None = None,
 ) -> np.ndarray:
     """Build patient-normalized waveform channels for a single record: (n, C, L)."""
     if wave_mode not in VALID_WAVE_MODES:
@@ -240,7 +268,18 @@ def compute_record_normalized_waveforms(
     w_zm = w - w.mean(axis=1, keepdims=True)
     rec_scale = _record_channel_scale(w_zm)
     w_norm = np.clip(w_zm / rec_scale, -10.0, 10.0).astype(np.float32)
-    tmpl = np.median(w_norm, axis=0, keepdims=True)
+    if template is None:
+        tmpl = np.median(w_norm, axis=0, keepdims=True)
+    else:
+        t_arr = np.asarray(template, dtype=np.float32)
+        if t_arr.ndim == 1 and t_arr.shape[0] == w.shape[1]:
+            tmpl = t_arr[None, :]
+        elif t_arr.ndim == 2 and t_arr.shape == (1, w.shape[1]):
+            tmpl = t_arr
+        else:
+            raise ValueError(
+                f"Expected template shape ({w.shape[1]},) or (1, {w.shape[1]}), got {t_arr.shape}."
+            )
     w_diff = np.clip(w_norm - tmpl, -10.0, 10.0).astype(np.float32)
     if wave_mode == "raw":
         return np.stack([w_norm, w_diff], axis=1).astype(np.float32, copy=False)
