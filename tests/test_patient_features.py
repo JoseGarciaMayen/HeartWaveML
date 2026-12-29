@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from src.data.patient_features import (
+    TEMPLATE_FEATURE_NAMES,
+    build_patient_feature_matrix,
+    compute_record_relative_features,
+    compute_record_template_features,
+)
+
+
+def _synthetic_beats(length: int = 187) -> tuple[np.ndarray, np.ndarray]:
+    t = np.linspace(0.0, 1.0, length, dtype=np.float32)
+    p_wave = 0.25 * np.exp(-0.5 * ((t - 0.18) / 0.03) ** 2)
+    qrs = 1.5 * np.exp(-0.5 * ((t - 0.50) / 0.025) ** 2) - 0.35 * np.exp(
+        -0.5 * ((t - 0.54) / 0.015) ** 2
+    )
+    t_wave = 0.35 * np.exp(-0.5 * ((t - 0.80) / 0.05) ** 2)
+    normal = p_wave + qrs + t_wave
+
+    # S-like beat: inverted/missing P wave with intact QRS morphology.
+    s_like = (-1.1 * p_wave) + qrs + t_wave
+    # V-like beat: inverted and widened QRS morphology.
+    v_like = (-1.2 * qrs) + t_wave
+
+    beats = np.stack([normal] * 10 + [s_like] * 2 + [v_like] * 2, axis=0)
+    labels = np.array([0] * 10 + [1] * 2 + [2] * 2, dtype=np.int64)
+    return beats.astype(np.float32), labels
+
+
+def test_compute_record_template_features_separates_normal_s_and_v():
+    beats, labels = _synthetic_beats()
+    feats = compute_record_template_features(beats)
+    assert feats.shape == (len(beats), len(TEMPLATE_FEATURE_NAMES))
+    assert feats.dtype == np.float32
+    assert np.isfinite(feats).all()
+
+    idx = {name: i for i, name in enumerate(TEMPLATE_FEATURE_NAMES)}
+    n_mask = labels == 0
+    s_mask = labels == 1
+    v_mask = labels == 2
+
+    assert np.all(feats[n_mask, idx["tmpl_corr_qrs"]] > 0.95)
+    assert np.all(feats[n_mask, idx["tmpl_corr_p"]] > 0.9)
+
+    assert np.all(feats[s_mask, idx["tmpl_corr_qrs"]] > 0.95)
+    assert np.all(feats[s_mask, idx["tmpl_corr_p"]] < 0.0)
+    assert np.all(feats[s_mask, idx["tmpl_qrs_minus_p_corr"]] > 1.0)
+
+    assert np.all(feats[v_mask, idx["tmpl_corr_qrs"]] < 0.0)
+    assert np.all(
+        feats[v_mask, idx["tmpl_l2_qrs"]].mean() > feats[n_mask, idx["tmpl_l2_qrs"]].mean()
+    )
+
+
+def test_compute_record_template_features_edge_cases():
+    single = np.linspace(-1.0, 1.0, 30, dtype=np.float32)[None, :]
+    out_single = compute_record_template_features(single)
+    assert out_single.shape == (1, len(TEMPLATE_FEATURE_NAMES))
+    assert np.isfinite(out_single).all()
+
+    zeros = np.zeros((5, 30), dtype=np.float32)
+    out_zeros = compute_record_template_features(zeros)
+    assert out_zeros.shape == (5, len(TEMPLATE_FEATURE_NAMES))
+    assert np.isfinite(out_zeros).all()
+
+    with pytest.raises(ValueError, match="Expected 2D waveforms"):
+        compute_record_template_features(np.zeros((3, 5), dtype=np.float32))
+
+
+def test_compute_record_relative_features_shift_and_scale_invariance():
+    rng = np.random.default_rng(3)
+    x = rng.normal(loc=1.5, scale=0.4, size=(50, 6)).astype(np.float32)
+    rel_orig = compute_record_relative_features(x)
+    rel_shifted_scaled = compute_record_relative_features(2.0 * x + 10.0)
+
+    assert rel_orig.shape == x.shape
+    assert np.isfinite(rel_orig).all()
+    assert np.allclose(rel_orig, rel_shifted_scaled, atol=1e-4)
+
+
+def test_build_patient_feature_matrix_isolation_and_modes():
+    rng = np.random.default_rng(7)
+    beats_a, _ = _synthetic_beats(length=60)
+    beats_b, _ = _synthetic_beats(length=60)
+    waveforms = np.concatenate([beats_a, beats_b], axis=0)
+    x_base = rng.normal(size=(len(waveforms), 4)).astype(np.float32)
+    records = np.array(["101"] * len(beats_a) + ["201"] * len(beats_b), dtype=str)
+    base_cols = ["f0", "f1", "f2", "f3"]
+
+    x_pat, cols_pat = build_patient_feature_matrix(
+        x_base, waveforms, records, base_cols, feature_mode="patient_rel"
+    )
+    assert x_pat.shape == (len(waveforms), 4 + len(TEMPLATE_FEATURE_NAMES))
+    assert len(cols_pat) == 4 + len(TEMPLATE_FEATURE_NAMES)
+    assert np.isfinite(x_pat).all()
+
+    x_hyb, cols_hyb = build_patient_feature_matrix(
+        x_base, waveforms, records, base_cols, feature_mode="hybrid"
+    )
+    assert x_hyb.shape == (len(waveforms), 8 + len(TEMPLATE_FEATURE_NAMES))
+    assert len(cols_hyb) == 8 + len(TEMPLATE_FEATURE_NAMES)
+    assert np.isfinite(x_hyb).all()
+
+    # Mutating record B must not alter record A features.
+    x_base_mod = x_base.copy()
+    waveforms_mod = waveforms.copy()
+    mask_b = records == "201"
+    x_base_mod[mask_b] += 100.0
+    waveforms_mod[mask_b] *= -5.0
+
+    x_pat_mod, _ = build_patient_feature_matrix(
+        x_base_mod, waveforms_mod, records, base_cols, feature_mode="patient_rel"
+    )
+    mask_a = records == "101"
+    assert np.array_equal(x_pat[mask_a], x_pat_mod[mask_a])

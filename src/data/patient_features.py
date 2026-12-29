@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+TEMPLATE_FEATURE_NAMES: tuple[str, ...] = (
+    "tmpl_corr_full",
+    "tmpl_l2_full",
+    "tmpl_amp_ratio_full",
+    "tmpl_corr_p",
+    "tmpl_l2_p",
+    "tmpl_amp_ratio_p",
+    "tmpl_corr_qrs",
+    "tmpl_l2_qrs",
+    "tmpl_amp_ratio_qrs",
+    "tmpl_corr_t",
+    "tmpl_l2_t",
+    "tmpl_amp_ratio_t",
+    "tmpl_qrs_minus_p_corr",
+    "tmpl_max_xcorr",
+    "tmpl_peak_diff",
+)
+
+
+def _safe_pearson_corr(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    a0 = a - a.mean(axis=1, keepdims=True)
+    b0 = b - b.mean()
+    a_norm = np.linalg.norm(a0, axis=1)
+    b_norm = float(np.linalg.norm(b0))
+    if b_norm < 1e-8:
+        return np.where(a_norm < 1e-8, 1.0, 0.0).astype(np.float32)
+    denom = a_norm * b_norm
+    corr = np.where(a_norm > 1e-8, (a0 * b0).sum(axis=1) / np.maximum(denom, 1e-8), 0.0)
+    return np.clip(corr, -1.0, 1.0).astype(np.float32)
+
+
+def compute_record_template_features(waveforms: np.ndarray) -> np.ndarray:
+    """Compute unsupervised matched-filter similarity features against the record median beat."""
+    w = np.asarray(waveforms, dtype=np.float32)
+    if w.ndim != 2 or w.shape[0] < 1 or w.shape[1] < 10:
+        raise ValueError(f"Expected 2D waveforms with n >= 1 and L >= 10, got shape {w.shape}.")
+
+    length = w.shape[1]
+    w_zm = w - w.mean(axis=1, keepdims=True)
+    tmpl = np.median(w_zm, axis=0)
+
+    p_end = max(2, int(round(length * 65 / 187)))
+    qrs_end = max(p_end + 2, min(length - 2, int(round(length * 122 / 187))))
+    regions = [(0, length), (0, p_end), (p_end, qrs_end), (qrs_end, length)]
+
+    cols: list[np.ndarray] = []
+    corr_full: np.ndarray | None = None
+    corr_p: np.ndarray | None = None
+    corr_qrs: np.ndarray | None = None
+
+    for idx, (start, end) in enumerate(regions):
+        seg = w_zm[:, start:end]
+        t_seg = tmpl[start:end]
+        corr = _safe_pearson_corr(seg, t_seg)
+        t_l2 = float(np.linalg.norm(t_seg)) + 1e-6
+        l2 = np.clip(np.log1p(np.linalg.norm(seg - t_seg, axis=1) / t_l2), 0.0, 10.0).astype(
+            np.float32
+        )
+        amp_ratio = np.clip(
+            np.log((np.std(seg, axis=1) + 1e-6) / (float(np.std(t_seg)) + 1e-6)),
+            -5.0,
+            5.0,
+        ).astype(np.float32)
+        cols.extend([corr, l2, amp_ratio])
+        if idx == 0:
+            corr_full = corr
+        elif idx == 1:
+            corr_p = corr
+        elif idx == 2:
+            corr_qrs = corr
+
+    assert corr_full is not None and corr_p is not None and corr_qrs is not None
+    qrs_minus_p_corr = (corr_qrs - corr_p).astype(np.float32)
+
+    max_xcorr = corr_full.copy()
+    for shift in (-4, -2, 2, 4):
+        if abs(shift) < length // 4:
+            if shift > 0:
+                c = _safe_pearson_corr(w_zm[:, shift:], tmpl[:-shift])
+            else:
+                s = -shift
+                c = _safe_pearson_corr(w_zm[:, :-s], tmpl[s:])
+            max_xcorr = np.maximum(max_xcorr, c)
+
+    center = length // 2
+    peak_diff = np.clip(
+        (w_zm[:, center] - tmpl[center]) / (float(np.std(tmpl)) + 1e-6),
+        -10.0,
+        10.0,
+    ).astype(np.float32)
+
+    cols.extend([qrs_minus_p_corr, max_xcorr, peak_diff])
+    return np.column_stack(cols).astype(np.float32, copy=False)
+
+
+def compute_record_relative_features(X_base: np.ndarray) -> np.ndarray:
+    """Robustly normalize features within a single patient record using median and MAD."""
+    x = np.asarray(X_base, dtype=np.float32)
+    if x.ndim != 2 or x.shape[0] < 1:
+        raise ValueError(f"Expected 2D array with n >= 1, got shape {x.shape}.")
+
+    med = np.median(x, axis=0, keepdims=True)
+    mad = np.median(np.abs(x - med), axis=0, keepdims=True)
+    std = np.std(x, axis=0, keepdims=True)
+    scale = np.where(mad > 1e-6, 1.4826 * mad, np.where(std > 1e-6, std, 1.0))
+    return np.clip((x - med) / scale, -10.0, 10.0).astype(np.float32)
+
+
+def build_patient_feature_matrix(
+    X_base: np.ndarray,
+    waveforms: np.ndarray,
+    records: np.ndarray,
+    base_cols: list[str],
+    *,
+    feature_mode: str = "patient_rel",
+) -> tuple[np.ndarray, list[str]]:
+    """Build patient-relative or hybrid feature matrix with zero cross-record leakage."""
+    if feature_mode not in {"patient_rel", "hybrid"}:
+        raise ValueError(
+            f"Unknown feature_mode '{feature_mode}'. Expected one of: patient_rel, hybrid."
+        )
+
+    x_arr = np.asarray(X_base, dtype=np.float32)
+    w_arr = np.asarray(waveforms, dtype=np.float32)
+    rec_arr = np.asarray(records, dtype=str)
+
+    if not (len(x_arr) == len(w_arr) == len(rec_arr)):
+        raise ValueError(
+            f"Mismatched row counts: X_base={len(x_arr)}, waveforms={len(w_arr)}, "
+            f"records={len(rec_arr)}."
+        )
+    if x_arr.shape[1] != len(base_cols):
+        raise ValueError(f"Expected {len(base_cols)} base columns, got {x_arr.shape[1]}.")
+
+    x_rel = np.empty_like(x_arr, dtype=np.float32)
+    x_tmpl = np.empty((len(x_arr), len(TEMPLATE_FEATURE_NAMES)), dtype=np.float32)
+
+    for rec in pd.unique(rec_arr):
+        pos = np.flatnonzero(rec_arr == rec)
+        x_rel[pos] = compute_record_relative_features(x_arr[pos])
+        x_tmpl[pos] = compute_record_template_features(w_arr[pos])
+
+    rel_cols = [f"{c}_rel" for c in base_cols]
+    if feature_mode == "patient_rel":
+        return (
+            np.concatenate([x_rel, x_tmpl], axis=1),
+            rel_cols + list(TEMPLATE_FEATURE_NAMES),
+        )
+    return (
+        np.concatenate([x_arr, x_rel, x_tmpl], axis=1),
+        list(base_cols) + rel_cols + list(TEMPLATE_FEATURE_NAMES),
+    )
