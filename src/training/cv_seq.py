@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from src.data.cv import DEFAULT_INTERIM_PATH, iter_sequence_folds, load_ds1_features
+from src.data.cv import iter_sequence_folds, load_ds1_dataset
 from src.models.datasets import EcgWindowDataset, make_dataloader
 from src.models.engine import (
     compute_metrics,
@@ -72,8 +72,12 @@ def _print_cv_summary(
     fold_std: dict[str, float],
     oof_metrics: dict[str, float],
     save_dir: Path | None,
+    feature_mode: str = "base",
 ) -> None:
-    print(f"\n=== DS1 {n_splits}-Fold Patient-Wise CV: {model_type} (W={window}) ===")
+    print(
+        f"\n=== DS1 {n_splits}-Fold Patient-Wise CV: {model_type} "
+        f"(W={window}, features={feature_mode}) ==="
+    )
     for fr in fold_results:
         m = fr["metrics"]
         recs = ",".join(fr["val_records"])
@@ -105,7 +109,8 @@ def _print_cv_summary(
 def run_sequence_cv(
     model_type: str,
     *,
-    interim_path: str | Path = DEFAULT_INTERIM_PATH,
+    interim_path: str | Path | None = None,
+    feature_mode: str = "base",
     window: int = 45,
     n_splits: int = 5,
     params: dict | None = None,
@@ -140,7 +145,7 @@ def run_sequence_cv(
     pin_memory = target_device.type == "cuda"
     center_idx = window // 2
 
-    X_raw, y, records, _ = load_ds1_features(interim_path)
+    X_raw, y, records, _ = load_ds1_dataset(interim_path, feature_mode=feature_mode)
 
     fold_results: list[dict] = []
     oof_logits_list: list[np.ndarray] = []
@@ -255,6 +260,8 @@ def run_sequence_cv(
     out_dir = Path(save_dir) if save_dir is not None else None
     summary = {
         "model_type": model_type,
+        "feature_mode": str(feature_mode),
+        "n_features": int(X_raw.shape[1]),
         "window": int(window),
         "n_splits": int(n_splits),
         "seed": int(seed),
@@ -287,6 +294,7 @@ def run_sequence_cv(
             fold_std,
             oof_metrics,
             out_dir,
+            feature_mode=feature_mode,
         )
 
     return summary
@@ -297,7 +305,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Run patient-wise GroupKFold cross-validation on DS1 for sequence models."
     )
     parser.add_argument("--model", required=True, choices=["tcn", "transformer", "seq2seq"])
-    parser.add_argument("--interim-path", default=DEFAULT_INTERIM_PATH)
+    parser.add_argument("--interim-path", default=None)
+    parser.add_argument("--feature-mode", choices=["base", "patient_rel", "hybrid"], default="base")
     parser.add_argument("--window", type=int, default=45)
     parser.add_argument("--n-splits", type=int, default=5)
     parser.add_argument("--epochs", type=int, default=None)
@@ -362,6 +371,7 @@ def main(argv: list[str] | None = None) -> dict:
     return run_sequence_cv(
         args.model,
         interim_path=args.interim_path,
+        feature_mode=args.feature_mode,
         window=args.window,
         n_splits=args.n_splits,
         params=params,

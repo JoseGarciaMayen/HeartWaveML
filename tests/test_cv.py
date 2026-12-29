@@ -7,6 +7,7 @@ import pytest
 from src.data.cv import (
     build_record_windows,
     iter_sequence_folds,
+    load_ds1_dataset,
     load_ds1_features,
     make_patient_folds,
 )
@@ -119,3 +120,36 @@ def test_load_ds1_features_excludes_ds2_and_class4(tmp_path):
     assert X_raw.shape == (2, 2)
     assert np.array_equal(y, np.array([0, 2], dtype=np.int64))
     assert np.array_equal(records, np.array([ds1_rec, ds1_rec], dtype=str))
+
+
+def test_load_ds1_dataset_patient_rel_and_hybrid(tmp_path):
+    rng = np.random.default_rng(5)
+    ds1_rec = sorted(DS1_RECORDS)[0]
+    ds2_rec = sorted(DS2_RECORDS)[0]
+
+    rows: list[dict] = []
+    for rec, n_rows in ((ds1_rec, 12), (ds2_rec, 6)):
+        for i in range(n_rows):
+            row = {f"sample_{j}": float(rng.normal()) for j in range(30)}
+            for j in range(4):
+                row[f"f{j}"] = float(rng.normal())
+            row["class"] = 4 if (rec == ds1_rec and i == 11) else (i % 3)
+            row["record"] = rec
+            rows.append(row)
+
+    csv_path = tmp_path / "full_features.csv"
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+
+    X_pat, y_pat, recs_pat, cols_pat = load_ds1_dataset(csv_path, feature_mode="patient_rel")
+    assert X_pat.shape == (11, 19)
+    assert len(cols_pat) == 19
+    assert np.isfinite(X_pat).all()
+    assert len(y_pat) == 11
+    assert set(recs_pat.tolist()) == {ds1_rec}
+
+    X_hyb, y_hyb, recs_hyb, cols_hyb = load_ds1_dataset(csv_path, feature_mode="hybrid")
+    assert X_hyb.shape == (11, 23)
+    assert len(cols_hyb) == 23
+    assert np.isfinite(X_hyb).all()
+    assert np.array_equal(y_pat, y_hyb)
+    assert np.array_equal(recs_pat, recs_hyb)

@@ -131,3 +131,49 @@ def test_run_sequence_cv_with_focal_center_adamw_cosine(tmp_path):
     assert oof["logits"].shape == (ds1_total, 3)
     assert oof["y_true"].shape == (ds1_total,)
     assert np.isfinite(oof["logits"]).all()
+
+
+def test_run_sequence_cv_patient_rel_feature_mode(tmp_path):
+    rng = np.random.default_rng(19)
+    ds1_recs = sorted(DS1_RECORDS)[:6]
+    n_base = 4
+    rows: list[dict] = []
+    for rec in ds1_recs:
+        for i in range(18):
+            row = {f"sample_{j}": float(rng.normal()) for j in range(30)}
+            for j in range(n_base):
+                row[f"f{j}"] = float(rng.normal())
+            row["class"] = i % 3
+            row["record"] = rec
+            rows.append(row)
+
+    csv_path = tmp_path / "full_interim.csv"
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    out_dir = tmp_path / "cv_patrel"
+
+    summary = run_sequence_cv(
+        "transformer",
+        interim_path=csv_path,
+        feature_mode="patient_rel",
+        window=5,
+        n_splits=3,
+        params={
+            "d_model": 16,
+            "num_heads": 2,
+            "ff_dim": 32,
+            "num_blocks": 1,
+            "epochs": 1,
+            "batch_size": 8,
+            "patience": 1,
+            "learning_rate": 1e-3,
+        },
+        seed=5,
+        device="cpu",
+        save_dir=out_dir,
+        verbose=False,
+    )
+
+    loaded = json.loads((out_dir / "cv_summary.json").read_text())
+    assert loaded["feature_mode"] == "patient_rel"
+    assert loaded["n_features"] == n_base + 15
+    assert summary["n_oof"] == 6 * 18

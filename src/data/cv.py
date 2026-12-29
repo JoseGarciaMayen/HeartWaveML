@@ -8,9 +8,12 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
+from src.data.patient_features import build_patient_feature_matrix
 from src.data.splitter import DS1_RECORDS, DS2_RECORDS
 
 DEFAULT_INTERIM_PATH = "data/interim/mitbih_features_only.csv"
+DEFAULT_FULL_INTERIM_PATH = "data/interim/mitbih_features.csv"
+VALID_FEATURE_MODES = ("base", "patient_rel", "hybrid")
 
 
 @dataclass
@@ -45,6 +48,47 @@ def load_ds1_features(
     y = df["class"].to_numpy(dtype=np.int64)
     records = df["record"].to_numpy(dtype=str)
     return X_raw, y, records, feature_cols
+
+
+def load_ds1_dataset(
+    interim_path: str | Path | None = None,
+    *,
+    feature_mode: str = "base",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Load DS1 features in 'base', 'patient_rel', or 'hybrid' mode (DS2 excluded)."""
+    if feature_mode not in VALID_FEATURE_MODES:
+        expected = ", ".join(VALID_FEATURE_MODES)
+        raise ValueError(f"Unknown feature_mode '{feature_mode}'. Expected one of: {expected}.")
+
+    if feature_mode == "base":
+        return load_ds1_features(interim_path or DEFAULT_INTERIM_PATH)
+
+    if DS1_RECORDS & DS2_RECORDS:
+        raise ValueError("DS1_RECORDS and DS2_RECORDS must be disjoint.")
+
+    df = pd.read_csv(interim_path or DEFAULT_FULL_INTERIM_PATH)
+    df = df[df["class"] != 4].reset_index(drop=True)
+    df["class"] = df["class"].replace({3: 2})
+    df["record"] = df["record"].astype(str)
+    df = df[df["record"].isin(DS1_RECORDS)].reset_index(drop=True)
+
+    sample_cols = sorted(
+        [c for c in df.columns if c.startswith("sample_")],
+        key=lambda c: int(c.split("_")[1]),
+    )
+    if not sample_cols:
+        raise ValueError("Expected sample_* waveform columns for patient_rel/hybrid feature mode.")
+
+    meta_cols = set(sample_cols) | {"class", "record", "beat_center"}
+    base_cols = [c for c in df.columns if c not in meta_cols]
+    waveforms = df[sample_cols].to_numpy(dtype=np.float32)
+    X_base = df[base_cols].to_numpy(dtype=np.float32)
+    y = df["class"].to_numpy(dtype=np.int64)
+    records = df["record"].to_numpy(dtype=str)
+    X_out, feat_cols = build_patient_feature_matrix(
+        X_base, waveforms, records, base_cols, feature_mode=feature_mode
+    )
+    return X_out, y, records, feat_cols
 
 
 def build_record_windows(
