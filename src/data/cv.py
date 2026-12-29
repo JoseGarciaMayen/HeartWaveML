@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
-from src.data.patient_features import build_patient_feature_matrix
+from src.data.patient_features import build_patient_feature_matrix, build_patient_waveforms
 from src.data.splitter import DS1_RECORDS, DS2_RECORDS
 
 DEFAULT_INTERIM_PATH = "data/interim/mitbih_features_only.csv"
@@ -226,4 +226,117 @@ def iter_sequence_folds(
             y_val_center=y_va_c,
             y_val_seq=y_va_s,
             val_beat_records=va_beat_recs,
+        )
+
+
+@dataclass
+class WaveSequenceFold:
+    fold: int
+    train_records: list[str]
+    val_records: list[str]
+    X_train_wave: np.ndarray
+    X_train_tab: np.ndarray
+    y_train: np.ndarray
+    train_window_idxs: np.ndarray
+    X_val_wave: np.ndarray
+    X_val_tab: np.ndarray
+    y_val: np.ndarray
+    val_window_idxs: np.ndarray
+    val_beat_records: np.ndarray
+
+
+def build_record_window_indices(records: np.ndarray, window: int) -> np.ndarray:
+    """Build edge-clamped window index matrix (N, W) strictly within each patient record."""
+    if window < 1 or window % 2 == 0:
+        raise ValueError(f"window must be a positive odd integer, got {window}.")
+
+    rec_arr = np.asarray(records, dtype=str)
+    half = window // 2
+    offsets = np.arange(-half, half + 1)[None, :]
+    idxs = np.empty((len(rec_arr), window), dtype=np.int64)
+
+    for rec in pd.unique(rec_arr):
+        pos = np.flatnonzero(rec_arr == rec)
+        local = np.clip(np.arange(len(pos))[:, None] + offsets, 0, len(pos) - 1)
+        idxs[pos] = pos[local]
+    return idxs
+
+
+def load_ds1_wave_dataset(
+    interim_path: str | Path | None = None,
+    *,
+    feature_mode: str = "patient_rel",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Load DS1 2-channel normalized waveforms and patient-relative tabular features."""
+    if feature_mode not in {"patient_rel", "hybrid"}:
+        raise ValueError(
+            f"Unknown feature_mode '{feature_mode}'. Expected one of: patient_rel, hybrid."
+        )
+    if DS1_RECORDS & DS2_RECORDS:
+        raise ValueError("DS1_RECORDS and DS2_RECORDS must be disjoint.")
+
+    df = pd.read_csv(interim_path or DEFAULT_FULL_INTERIM_PATH)
+    df = df[df["class"] != 4].reset_index(drop=True)
+    df["class"] = df["class"].replace({3: 2})
+    df["record"] = df["record"].astype(str)
+    df = df[df["record"].isin(DS1_RECORDS)].reset_index(drop=True)
+
+    sample_cols = sorted(
+        [c for c in df.columns if c.startswith("sample_")],
+        key=lambda c: int(c.split("_")[1]),
+    )
+    if not sample_cols:
+        raise ValueError("Expected sample_* waveform columns for WaveSeqNet dataset.")
+
+    meta_cols = set(sample_cols) | {"class", "record", "beat_center"}
+    base_cols = [c for c in df.columns if c not in meta_cols]
+    waveforms = df[sample_cols].to_numpy(dtype=np.float32)
+    X_base = df[base_cols].to_numpy(dtype=np.float32)
+    y = df["class"].to_numpy(dtype=np.int64)
+    records = df["record"].to_numpy(dtype=str)
+
+    X_wave = build_patient_waveforms(waveforms, records)
+    X_tab, feat_cols = build_patient_feature_matrix(
+        X_base, waveforms, records, base_cols, feature_mode=feature_mode
+    )
+    return X_wave, X_tab, y, records, feat_cols
+
+
+def iter_wave_sequence_folds(
+    X_wave: np.ndarray,
+    X_tab: np.ndarray,
+    y: np.ndarray,
+    records: np.ndarray,
+    *,
+    window: int = 31,
+    n_splits: int = 5,
+) -> Iterator[WaveSequenceFold]:
+    """Yield leakage-free lazy wave+tabular sequence folds with StandardScaler on train only."""
+    rec_arr = np.asarray(records, dtype=str)
+    y_arr = np.asarray(y, dtype=np.int64)
+    splits = make_patient_folds(rec_arr, y_arr, n_splits=n_splits)
+
+    for fold_idx, (tr_idx, va_idx) in enumerate(splits):
+        scaler = StandardScaler()
+        x_tr_tab = scaler.fit_transform(X_tab[tr_idx]).astype(np.float32)
+        x_va_tab = scaler.transform(X_tab[va_idx]).astype(np.float32)
+
+        tr_recs = rec_arr[tr_idx]
+        va_recs = rec_arr[va_idx]
+        tr_win_idxs = build_record_window_indices(tr_recs, window)
+        va_win_idxs = build_record_window_indices(va_recs, window)
+
+        yield WaveSequenceFold(
+            fold=fold_idx,
+            train_records=sorted(set(tr_recs.tolist())),
+            val_records=sorted(set(va_recs.tolist())),
+            X_train_wave=X_wave[tr_idx],
+            X_train_tab=x_tr_tab,
+            y_train=y_arr[tr_idx],
+            train_window_idxs=tr_win_idxs,
+            X_val_wave=X_wave[va_idx],
+            X_val_tab=x_va_tab,
+            y_val=y_arr[va_idx],
+            val_window_idxs=va_win_idxs,
+            val_beat_records=va_recs,
         )

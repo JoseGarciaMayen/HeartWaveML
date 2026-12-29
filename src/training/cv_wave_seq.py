@@ -1,0 +1,365 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from src.data.cv import iter_wave_sequence_folds, load_ds1_wave_dataset
+from src.models.datasets import WaveSeqWindowDataset, make_dataloader
+from src.models.engine import (
+    compute_metrics,
+    fit,
+    predict_logits,
+    resolve_device,
+    seed_everything,
+)
+from src.models.factory import build_model
+from src.models.losses import build_sequence_loss
+from src.training.cv_seq import (
+    METRIC_KEYS,
+    _build_optimizer,
+    _build_scheduler,
+    _print_cv_summary,
+)
+
+DEFAULT_WAVE_SEQ_CONFIG: dict[str, int | float | str | bool] = {
+    "wave_dim": 48,
+    "tab_dim": 48,
+    "temporal_type": "tcn",
+    "kernel_size": 3,
+    "num_heads": 4,
+    "ff_dim": 192,
+    "dropout": 0.2,
+    "head_units": 48,
+    "learning_rate": 1e-3,
+    "epochs": 35,
+    "batch_size": 64,
+    "val_batch_size": 128,
+    "patience": 10,
+    "grad_clip": 1.0,
+    "loss": "ce",
+    "weight_power": 0.5,
+    "focal_gamma": 2.0,
+    "label_smoothing": 0.0,
+    "loss_scope": "seq",
+    "optimizer": "adamw",
+    "weight_decay": 1e-2,
+    "scheduler": "cosine",
+    "use_amp": True,
+}
+
+
+def run_wave_sequence_cv(
+    temporal_type: str = "tcn",
+    *,
+    interim_path: str | Path | None = None,
+    feature_mode: str = "patient_rel",
+    window: int = 31,
+    n_splits: int = 5,
+    params: dict | None = None,
+    seed: int = 42,
+    device: str | None = None,
+    save_dir: str | Path | None = None,
+    verbose: bool = True,
+    fold_verbose: bool = False,
+) -> dict:
+    if temporal_type not in {"tcn", "transformer"}:
+        raise ValueError(
+            f"Unknown temporal_type '{temporal_type}'. Expected one of: tcn, transformer."
+        )
+
+    cfg: dict = {
+        **DEFAULT_WAVE_SEQ_CONFIG,
+        "temporal_type": temporal_type,
+        "temporal_blocks": 4 if temporal_type == "tcn" else 2,
+    }
+    if params:
+        cfg.update(params)
+
+    loss_scope = str(cfg["loss_scope"])
+    if loss_scope not in {"seq", "center"}:
+        raise ValueError(f"Unknown loss_scope '{loss_scope}'. Expected one of: seq, center.")
+    opt_name = str(cfg["optimizer"])
+    if opt_name not in {"adam", "adamw"}:
+        raise ValueError(f"Unknown optimizer '{opt_name}'. Expected one of: adam, adamw.")
+    sched_name = str(cfg["scheduler"])
+    if sched_name not in {"none", "cosine", "plateau"}:
+        raise ValueError(
+            f"Unknown scheduler '{sched_name}'. Expected one of: none, cosine, plateau."
+        )
+
+    use_seq_targets = loss_scope == "seq"
+    use_amp = bool(cfg["use_amp"])
+    target_device = resolve_device(device)
+    pin_memory = target_device.type == "cuda"
+    center_idx = window // 2
+
+    X_wave, X_tab, y, records, _ = load_ds1_wave_dataset(interim_path, feature_mode=feature_mode)
+    n_tab = int(X_tab.shape[1])
+    in_channels = int(X_wave.shape[1])
+
+    fold_results: list[dict] = []
+    oof_logits_list: list[np.ndarray] = []
+    oof_y_list: list[np.ndarray] = []
+    oof_records_list: list[np.ndarray] = []
+    oof_folds_list: list[np.ndarray] = []
+
+    for fold in iter_wave_sequence_folds(
+        X_wave, X_tab, y, records, window=window, n_splits=n_splits
+    ):
+        fold_seed = seed + fold.fold
+        seed_everything(fold_seed)
+
+        train_ds = WaveSeqWindowDataset(
+            fold.X_train_wave,
+            fold.X_train_tab,
+            fold.y_train,
+            fold.train_window_idxs,
+            use_seq_targets=use_seq_targets,
+        )
+        val_ds = WaveSeqWindowDataset(
+            fold.X_val_wave,
+            fold.X_val_tab,
+            fold.y_val,
+            fold.val_window_idxs,
+            use_seq_targets=use_seq_targets,
+        )
+
+        train_loader = make_dataloader(
+            train_ds,
+            batch_size=int(cfg["batch_size"]),
+            shuffle=True,
+            seed=fold_seed,
+            pin_memory=pin_memory,
+        )
+        val_loader = make_dataloader(
+            val_ds,
+            batch_size=int(cfg["val_batch_size"]),
+            shuffle=False,
+            pin_memory=pin_memory,
+        )
+
+        model_config = {
+            "n_tab": n_tab,
+            "in_channels": in_channels,
+            "wave_dim": int(cfg["wave_dim"]),
+            "tab_dim": int(cfg["tab_dim"]),
+            "temporal_type": temporal_type,
+            "temporal_blocks": int(cfg["temporal_blocks"]),
+            "kernel_size": int(cfg["kernel_size"]),
+            "num_heads": int(cfg["num_heads"]),
+            "ff_dim": int(cfg["ff_dim"]),
+            "dropout": float(cfg["dropout"]),
+            "num_classes": 3,
+            "head_units": int(cfg["head_units"]),
+            "max_len": max(512, int(window)),
+        }
+        model = build_model("wave_seq", model_config)
+        loss_fn = build_sequence_loss(
+            str(cfg["loss"]),
+            train_ds.y_center,
+            device=target_device,
+            weight_power=float(cfg["weight_power"]),
+            focal_gamma=float(cfg["focal_gamma"]),
+            label_smoothing=float(cfg["label_smoothing"]),
+        )
+        optimizer = _build_optimizer(model, cfg)
+        scheduler = _build_scheduler(optimizer, cfg)
+
+        if verbose:
+            print(
+                f"\n[CV {fold.fold + 1}/{n_splits}] wave_seq_{temporal_type} on {target_device} "
+                f"(val_recs={fold.val_records}, n_train={len(train_ds)}, n_val={len(val_ds)})"
+            )
+
+        result = fit(
+            model,
+            train_loader,
+            val_loader,
+            optimizer,
+            loss_fn,
+            epochs=int(cfg["epochs"]),
+            device=target_device,
+            center_idx=center_idx,
+            dual_input=True,
+            patience=int(cfg["patience"]),
+            grad_clip=cfg.get("grad_clip"),
+            scheduler=scheduler,
+            use_amp=use_amp,
+            checkpoint_path=None,
+            model_type="wave_seq",
+            model_config=model_config,
+            verbose=fold_verbose,
+        )
+
+        val_logits, val_y = predict_logits(
+            model,
+            val_loader,
+            target_device,
+            center_idx=center_idx,
+            dual_input=True,
+            use_amp=use_amp,
+        )
+        metrics = compute_metrics(val_y, np.argmax(val_logits, axis=1))
+        counts = np.bincount(val_y, minlength=3)
+
+        fold_results.append(
+            {
+                "fold": int(fold.fold),
+                "val_records": list(fold.val_records),
+                "n_val": int(len(val_y)),
+                "n_N": int(counts[0]),
+                "n_S": int(counts[1]),
+                "n_V": int(counts[2]),
+                "best_epoch": int(result.best_epoch),
+                "metrics": {k: float(metrics[k]) for k in METRIC_KEYS},
+            }
+        )
+        oof_logits_list.append(val_logits)
+        oof_y_list.append(val_y)
+        oof_records_list.append(np.asarray(fold.val_beat_records, dtype=str))
+        oof_folds_list.append(np.full(len(val_y), fold.fold, dtype=np.int64))
+
+        del model, optimizer, scheduler, train_ds, val_ds, train_loader, val_loader
+        if target_device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    oof_logits = np.concatenate(oof_logits_list, axis=0)
+    oof_y = np.concatenate(oof_y_list, axis=0)
+    oof_records = np.concatenate(oof_records_list, axis=0)
+    oof_folds = np.concatenate(oof_folds_list, axis=0)
+
+    oof_metrics = {
+        k: float(v) for k, v in compute_metrics(oof_y, np.argmax(oof_logits, axis=1)).items()
+    }
+    fold_mean = {k: float(np.mean([fr["metrics"][k] for fr in fold_results])) for k in METRIC_KEYS}
+    fold_std = {
+        k: float(np.std([fr["metrics"][k] for fr in fold_results], ddof=0)) for k in METRIC_KEYS
+    }
+
+    out_dir = Path(save_dir) if save_dir is not None else None
+    summary = {
+        "model_type": f"wave_seq_{temporal_type}",
+        "feature_mode": str(feature_mode),
+        "n_features": n_tab,
+        "in_channels": in_channels,
+        "window": int(window),
+        "n_splits": int(n_splits),
+        "seed": int(seed),
+        "params": dict(cfg),
+        "n_oof": int(len(oof_y)),
+        "fold_mean": fold_mean,
+        "fold_std": fold_std,
+        "oof_metrics": oof_metrics,
+        "folds": fold_results,
+    }
+
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "cv_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        np.savez_compressed(
+            out_dir / "oof_predictions.npz",
+            logits=oof_logits,
+            y_true=oof_y,
+            records=oof_records,
+            folds=oof_folds,
+        )
+
+    if verbose:
+        _print_cv_summary(
+            f"wave_seq_{temporal_type}",
+            window,
+            n_splits,
+            fold_results,
+            fold_mean,
+            fold_std,
+            oof_metrics,
+            out_dir,
+            feature_mode=feature_mode,
+        )
+
+    return summary
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run patient-wise GroupKFold CV on DS1 for WaveSeqNet."
+    )
+    parser.add_argument("--temporal", choices=["tcn", "transformer"], default="tcn")
+    parser.add_argument("--interim-path", default=None)
+    parser.add_argument("--feature-mode", choices=["patient_rel", "hybrid"], default="patient_rel")
+    parser.add_argument("--window", type=int, default=31)
+    parser.add_argument("--n-splits", type=int, default=5)
+    parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--val-batch-size", type=int, default=None)
+    parser.add_argument("--lr", type=float, default=None)
+    parser.add_argument("--dropout", type=float, default=None)
+    parser.add_argument("--patience", type=int, default=None)
+    parser.add_argument("--grad-clip", type=float, default=None)
+    parser.add_argument("--loss", choices=["ce", "focal"], default=None)
+    parser.add_argument("--weight-power", type=float, default=None)
+    parser.add_argument("--focal-gamma", type=float, default=None)
+    parser.add_argument("--label-smoothing", type=float, default=None)
+    parser.add_argument("--loss-scope", choices=["seq", "center"], default=None)
+    parser.add_argument("--optimizer", choices=["adam", "adamw"], default=None)
+    parser.add_argument("--weight-decay", type=float, default=None)
+    parser.add_argument("--scheduler", choices=["none", "cosine", "plateau"], default=None)
+    parser.add_argument("--temporal-blocks", type=int, default=None)
+    parser.add_argument("--wave-dim", type=int, default=None)
+    parser.add_argument("--tab-dim", type=int, default=None)
+    parser.add_argument("--no-amp", action="store_true")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--device", default=None)
+    parser.add_argument("--save-dir", default=None)
+    parser.add_argument("--fold-verbose", action="store_true")
+    parser.add_argument("--quiet", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> dict:
+    args = parse_args(argv)
+    overrides = {
+        "epochs": args.epochs,
+        "batch_size": args.batch_size,
+        "val_batch_size": args.val_batch_size,
+        "learning_rate": args.lr,
+        "dropout": args.dropout,
+        "patience": args.patience,
+        "grad_clip": args.grad_clip,
+        "loss": args.loss,
+        "weight_power": args.weight_power,
+        "focal_gamma": args.focal_gamma,
+        "label_smoothing": args.label_smoothing,
+        "loss_scope": args.loss_scope,
+        "optimizer": args.optimizer,
+        "weight_decay": args.weight_decay,
+        "scheduler": args.scheduler,
+        "temporal_blocks": args.temporal_blocks,
+        "wave_dim": args.wave_dim,
+        "tab_dim": args.tab_dim,
+    }
+    params = {k: v for k, v in overrides.items() if v is not None}
+    if args.no_amp:
+        params["use_amp"] = False
+
+    return run_wave_sequence_cv(
+        args.temporal,
+        interim_path=args.interim_path,
+        feature_mode=args.feature_mode,
+        window=args.window,
+        n_splits=args.n_splits,
+        params=params,
+        seed=args.seed,
+        device=args.device,
+        save_dir=args.save_dir,
+        verbose=not args.quiet,
+        fold_verbose=args.fold_verbose,
+    )
+
+
+if __name__ == "__main__":
+    main()
