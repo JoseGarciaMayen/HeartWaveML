@@ -133,11 +133,14 @@ class WaveSeqNet(nn.Module):
             nn.Linear(head_units, num_classes),
         )
 
-    def forward(self, x_wave: torch.Tensor, x_tab: torch.Tensor) -> torch.Tensor:
-        b, w, c, length = x_wave.shape
-        wave_emb = self.wave_encoder(x_wave.reshape(b * w, c, length)).reshape(b, w, -1)
+    def encode_beats(self, x_wave: torch.Tensor, x_tab: torch.Tensor) -> torch.Tensor:
+        """Encode individual beats (N, C, L) + (N, F) -> (N, d_model)."""
+        wave_emb = self.wave_encoder(x_wave)
         tab_emb = self.tab_proj(x_tab)
-        h = torch.cat([wave_emb, tab_emb], dim=-1)
+        return torch.cat([wave_emb, tab_emb], dim=-1)
+
+    def forward_temporal(self, h: torch.Tensor) -> torch.Tensor:
+        """Run temporal backbone + norm + classification head on (B, W, d_model) -> (B, W, C)."""
         if self.temporal_type == "tcn":
             h = self.temporal(h.transpose(1, 2)).transpose(1, 2)
         elif self.temporal_type == "transformer":
@@ -146,3 +149,11 @@ class WaveSeqNet(nn.Module):
             lstm_out, _ = self.temporal(h)
             h = h + self.temporal_drop(lstm_out)
         return self.head(self.norm(h))
+
+    def forward(self, x_wave: torch.Tensor, x_tab: torch.Tensor) -> torch.Tensor:
+        b, w, c, length = x_wave.shape
+        h = self.encode_beats(
+            x_wave.reshape(b * w, c, length),
+            x_tab.reshape(b * w, -1),
+        ).reshape(b, w, -1)
+        return self.forward_temporal(h)

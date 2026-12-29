@@ -37,7 +37,7 @@ DEFAULT_WAVE_SEQ_CONFIG: dict[str, int | float | str | bool] = {
     "learning_rate": 1e-3,
     "epochs": 35,
     "batch_size": 64,
-    "val_batch_size": 128,
+    "val_batch_size": 256,
     "train_stride": 4,
     "patience": 10,
     "grad_clip": 1.0,
@@ -95,6 +95,8 @@ def run_wave_sequence_cv(
     use_seq_targets = loss_scope == "seq"
     use_amp = bool(cfg["use_amp"])
     target_device = resolve_device(device)
+    if target_device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
     center_idx = window // 2
 
     X_wave, X_tab, y, records, _ = load_ds1_wave_dataset(interim_path, feature_mode=feature_mode)

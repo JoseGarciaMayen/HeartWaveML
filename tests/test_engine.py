@@ -8,6 +8,7 @@ import torch.nn as nn
 from src.models.datasets import (
     BeatDataset,
     EcgWindowDataset,
+    WaveSeqBatchLoader,
     WaveSeqWindowDataset,
     make_dataloader,
 )
@@ -23,6 +24,7 @@ from src.models.losses import (
     FocalLoss,
     SequenceCrossEntropyLoss,
 )
+from src.models.wave_seq import WaveSeqNet
 
 
 class _TinySeqModel(nn.Module):
@@ -323,3 +325,58 @@ def test_fit_evaluate_predict_dual_input_sequence():
         assert logits.shape == (n, 3)
         assert logits.dtype == np.float32
         assert np.array_equal(y_true, y)
+
+
+@pytest.mark.parametrize("temporal_type", ["tcn", "transformer", "bilstm"])
+@pytest.mark.parametrize("use_seq", [True, False])
+def test_cached_wave_seq_eval_matches_standard_loader(temporal_type, use_seq):
+    seed_everything(31)
+    rng = np.random.default_rng(31)
+    n, c, length, n_tab = 24, 2, 32, 8
+    waves = rng.standard_normal((n, c, length)).astype(np.float32)
+    tabs = rng.standard_normal((n, n_tab)).astype(np.float32)
+    y = np.tile(np.array([0, 1, 2], dtype=np.int64), 8)
+    win_idxs = np.clip(np.arange(n)[:, None] + np.arange(-2, 3)[None, :], 0, n - 1)
+
+    model = WaveSeqNet(
+        n_tab=n_tab,
+        in_channels=c,
+        wave_dim=16,
+        tab_dim=16,
+        temporal_type=temporal_type,
+        temporal_blocks=2,
+        num_heads=4,
+        ff_dim=64,
+        dropout=0.1,
+        num_classes=3,
+        head_units=16,
+    )
+    criterion = SequenceCrossEntropyLoss()
+
+    fast_loader = WaveSeqBatchLoader(
+        waves,
+        tabs,
+        y,
+        win_idxs,
+        batch_size=8,
+        device="cpu",
+        shuffle=False,
+        use_seq_targets=use_seq,
+        stride=1,
+    )
+    std_ds = WaveSeqWindowDataset(waves, tabs, y, win_idxs, use_seq_targets=use_seq)
+    std_loader = make_dataloader(std_ds, batch_size=8, shuffle=False, pin_memory=False)
+
+    logits_fast, y_fast = predict_logits(model, fast_loader, "cpu", center_idx=2, dual_input=True)
+    logits_std, y_std = predict_logits(model, std_loader, "cpu", center_idx=2, dual_input=True)
+    assert np.array_equal(y_fast, y_std)
+    assert np.allclose(logits_fast, logits_std, atol=1e-5)
+
+    metrics_fast = evaluate_loader(
+        model, fast_loader, "cpu", center_idx=2, dual_input=True, loss_fn=criterion
+    )
+    metrics_std = evaluate_loader(
+        model, std_loader, "cpu", center_idx=2, dual_input=True, loss_fn=criterion
+    )
+    assert metrics_fast["val_loss"] == pytest.approx(metrics_std["val_loss"], abs=1e-5)
+    assert metrics_fast["f1_macro"] == pytest.approx(metrics_std["f1_macro"])

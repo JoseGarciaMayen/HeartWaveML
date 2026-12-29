@@ -98,6 +98,61 @@ def _collect_predictions(
     total_loss = 0.0
     total_samples = 0
 
+    if (
+        dual_input
+        and hasattr(model, "encode_beats")
+        and hasattr(model, "forward_temporal")
+        and hasattr(loader, "window_idxs")
+        and hasattr(loader, "waveforms")
+        and hasattr(loader, "features")
+        and hasattr(loader, "y_center")
+        and getattr(loader, "stride", 1) == 1
+        and not getattr(loader, "shuffle", False)
+    ):
+        n_total = int(loader.y_center.size(0))
+        beat_chunk = 2048
+        eval_batch = max(int(getattr(loader, "batch_size", 128)), 1)
+        use_seq = bool(getattr(loader, "use_seq_targets", False))
+        with torch.inference_mode():
+            emb_chunks: list[torch.Tensor] = []
+            for start in range(0, n_total, beat_chunk):
+                end = min(start + beat_chunk, n_total)
+                xw = loader.waveforms[start:end].to(target_device, non_blocking=True)
+                xt = loader.features[start:end].to(target_device, non_blocking=True)
+                with torch.amp.autocast("cuda", enabled=amp_enabled):
+                    emb_chunks.append(model.encode_beats(xw, xt))
+            beat_embs = torch.cat(emb_chunks, dim=0)
+
+            for start in range(0, n_total, eval_batch):
+                end = min(start + eval_batch, n_total)
+                w_idx_raw = loader.window_idxs[start:end]
+                y_eval = loader.y_center[start:end].to(target_device, non_blocking=True)
+                y_target = (
+                    loader.y_center[w_idx_raw] if use_seq else loader.y_center[start:end]
+                ).to(target_device, non_blocking=True)
+                w_idx = w_idx_raw.to(target_device, non_blocking=True)
+                with torch.amp.autocast("cuda", enabled=amp_enabled):
+                    logits = model.forward_temporal(beat_embs[w_idx])
+                    if loss_fn is not None:
+                        loss_logits = _select_loss_logits(
+                            logits, y_target, center_idx=center_idx, dual_input=True
+                        )
+                        loss = loss_fn(loss_logits, y_target)
+                        batch_size = int(y_eval.size(0))
+                        total_loss += float(loss.item()) * batch_size
+                        total_samples += batch_size
+
+                eval_logits = (
+                    logits[:, center_idx, :]
+                    if (center_idx is not None and logits.ndim == 3)
+                    else logits
+                )
+                logits_chunks.append(eval_logits.detach().float().cpu().numpy())
+                y_chunks.append(y_eval.detach().cpu().numpy())
+
+        avg_loss = (total_loss / max(total_samples, 1)) if loss_fn is not None else None
+        return np.concatenate(logits_chunks, axis=0), np.concatenate(y_chunks, axis=0), avg_loss
+
     with torch.inference_mode():
         for batch in loader:
             with torch.amp.autocast("cuda", enabled=amp_enabled):
