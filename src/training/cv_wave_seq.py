@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from src.data.cv import iter_wave_sequence_folds, load_ds1_wave_dataset
-from src.models.datasets import WaveSeqWindowDataset, make_dataloader
+from src.models.datasets import WaveSeqBatchLoader
 from src.models.engine import (
     compute_metrics,
     fit,
@@ -38,6 +38,7 @@ DEFAULT_WAVE_SEQ_CONFIG: dict[str, int | float | str | bool] = {
     "epochs": 35,
     "batch_size": 64,
     "val_batch_size": 128,
+    "train_stride": 4,
     "patience": 10,
     "grad_clip": 1.0,
     "loss": "ce",
@@ -94,7 +95,6 @@ def run_wave_sequence_cv(
     use_seq_targets = loss_scope == "seq"
     use_amp = bool(cfg["use_amp"])
     target_device = resolve_device(device)
-    pin_memory = target_device.type == "cuda"
     center_idx = window // 2
 
     X_wave, X_tab, y, records, _ = load_ds1_wave_dataset(interim_path, feature_mode=feature_mode)
@@ -113,33 +113,28 @@ def run_wave_sequence_cv(
         fold_seed = seed + fold.fold
         seed_everything(fold_seed)
 
-        train_ds = WaveSeqWindowDataset(
+        train_loader = WaveSeqBatchLoader(
             fold.X_train_wave,
             fold.X_train_tab,
             fold.y_train,
             fold.train_window_idxs,
+            batch_size=int(cfg["batch_size"]),
+            device=target_device,
+            shuffle=True,
+            seed=fold_seed,
             use_seq_targets=use_seq_targets,
+            stride=int(cfg["train_stride"]),
         )
-        val_ds = WaveSeqWindowDataset(
+        val_loader = WaveSeqBatchLoader(
             fold.X_val_wave,
             fold.X_val_tab,
             fold.y_val,
             fold.val_window_idxs,
-            use_seq_targets=use_seq_targets,
-        )
-
-        train_loader = make_dataloader(
-            train_ds,
-            batch_size=int(cfg["batch_size"]),
-            shuffle=True,
-            seed=fold_seed,
-            pin_memory=pin_memory,
-        )
-        val_loader = make_dataloader(
-            val_ds,
             batch_size=int(cfg["val_batch_size"]),
+            device=target_device,
             shuffle=False,
-            pin_memory=pin_memory,
+            use_seq_targets=use_seq_targets,
+            stride=1,
         )
 
         model_config = {
@@ -160,7 +155,7 @@ def run_wave_sequence_cv(
         model = build_model("wave_seq", model_config)
         loss_fn = build_sequence_loss(
             str(cfg["loss"]),
-            train_ds.y_center,
+            fold.y_train,
             device=target_device,
             weight_power=float(cfg["weight_power"]),
             focal_gamma=float(cfg["focal_gamma"]),
@@ -172,7 +167,8 @@ def run_wave_sequence_cv(
         if verbose:
             print(
                 f"\n[CV {fold.fold + 1}/{n_splits}] wave_seq_{temporal_type} on {target_device} "
-                f"(val_recs={fold.val_records}, n_train={len(train_ds)}, n_val={len(val_ds)})"
+                f"(val_recs={fold.val_records}, n_train={len(fold.y_train)}, "
+                f"n_val={len(fold.y_val)}, stride={cfg['train_stride']})"
             )
 
         result = fit(
@@ -223,7 +219,7 @@ def run_wave_sequence_cv(
         oof_records_list.append(np.asarray(fold.val_beat_records, dtype=str))
         oof_folds_list.append(np.full(len(val_y), fold.fold, dtype=np.int64))
 
-        del model, optimizer, scheduler, train_ds, val_ds, train_loader, val_loader
+        del model, optimizer, scheduler, train_loader, val_loader
         if target_device.type == "cuda":
             torch.cuda.empty_cache()
 
@@ -296,6 +292,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
     parser.add_argument("--val-batch-size", type=int, default=None)
+    parser.add_argument("--train-stride", type=int, default=None)
     parser.add_argument("--lr", type=float, default=None)
     parser.add_argument("--dropout", type=float, default=None)
     parser.add_argument("--patience", type=int, default=None)
@@ -326,6 +323,7 @@ def main(argv: list[str] | None = None) -> dict:
         "epochs": args.epochs,
         "batch_size": args.batch_size,
         "val_batch_size": args.val_batch_size,
+        "train_stride": args.train_stride,
         "learning_rate": args.lr,
         "dropout": args.dropout,
         "patience": args.patience,

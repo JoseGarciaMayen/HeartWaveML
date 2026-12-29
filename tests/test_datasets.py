@@ -7,6 +7,7 @@ import torch
 from src.models.datasets import (
     BeatDataset,
     EcgWindowDataset,
+    WaveSeqBatchLoader,
     WaveSeqWindowDataset,
     make_dataloader,
 )
@@ -120,3 +121,52 @@ def test_wave_seq_window_dataset_shapes():
     ds_center = WaveSeqWindowDataset(waves, feats, y, win_idxs, use_seq_targets=False)
     sample = ds_center[1]
     assert len(sample) == 3
+
+
+def test_wave_seq_batch_loader_stride_shapes_and_reproducibility():
+    rng = np.random.default_rng(10)
+    waves = rng.standard_normal((12, 2, 20)).astype(np.float32)
+    feats = rng.standard_normal((12, 5)).astype(np.float32)
+    y = np.arange(12, dtype=np.int64) % 3
+    win_idxs = np.clip(np.arange(12)[:, None] + np.arange(-2, 3)[None, :], 0, 11)
+
+    loader_full = WaveSeqBatchLoader(
+        waves, feats, y, win_idxs, batch_size=5, shuffle=False, use_seq_targets=True, stride=1
+    )
+    batches_full = list(loader_full)
+    assert len(loader_full) == 3
+    assert len(batches_full) == 3
+    assert batches_full[0][0].shape == (5, 5, 2, 20)
+    assert batches_full[0][1].shape == (5, 5, 5)
+    assert batches_full[0][2].shape == (5,)
+    assert batches_full[0][3].shape == (5, 5)
+
+    loader_a = WaveSeqBatchLoader(
+        waves,
+        feats,
+        y,
+        win_idxs,
+        batch_size=3,
+        shuffle=True,
+        seed=77,
+        use_seq_targets=False,
+        stride=3,
+    )
+    loader_b = WaveSeqBatchLoader(
+        waves,
+        feats,
+        y,
+        win_idxs,
+        batch_size=3,
+        shuffle=True,
+        seed=77,
+        use_seq_targets=False,
+        stride=3,
+    )
+    ba = list(loader_a)
+    bb = list(loader_b)
+    assert len(loader_a) == len(ba) == 2
+    assert sum(len(b[2]) for b in ba) == 4
+    assert all(len(b) == 3 for b in ba)
+    for x1, x2 in zip(ba, bb, strict=True):
+        assert all(torch.equal(t1, t2) for t1, t2 in zip(x1, x2, strict=True))

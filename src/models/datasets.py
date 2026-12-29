@@ -155,6 +155,76 @@ class WaveSeqWindowDataset(Dataset):
         return xw, xt, yc
 
 
+class WaveSeqBatchLoader:
+    """Device-resident batch loader gathering WaveSeqNet windows directly on target device."""
+
+    def __init__(
+        self,
+        waveforms,
+        features,
+        y_center,
+        window_idxs,
+        batch_size: int,
+        *,
+        device: str | torch.device = "cpu",
+        shuffle: bool = False,
+        seed: int = 42,
+        use_seq_targets: bool = True,
+        stride: int = 1,
+    ) -> None:
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        if stride < 1:
+            raise ValueError(f"stride must be >= 1, got {stride}")
+        dev = torch.device(device)
+        self.waveforms = torch.as_tensor(waveforms, dtype=torch.float32, device=dev)
+        self.features = torch.as_tensor(features, dtype=torch.float32, device=dev)
+        self.y_center = torch.as_tensor(y_center, dtype=torch.long, device=dev)
+        self.window_idxs = torch.as_tensor(window_idxs, dtype=torch.long, device=dev)
+        self.batch_size = int(batch_size)
+        self.device = dev
+        self.shuffle = bool(shuffle)
+        self.use_seq_targets = bool(use_seq_targets)
+        self.stride = int(stride)
+        self._generator = torch.Generator().manual_seed(int(seed))
+
+    def __len__(self) -> int:
+        n = len(self.y_center)
+        eff_stride = min(self.stride, max(n, 1))
+        n_selected = (n + eff_stride - 1) // eff_stride
+        return (n_selected + self.batch_size - 1) // self.batch_size
+
+    def __iter__(self):
+        n = len(self.y_center)
+        eff_stride = min(self.stride, max(n, 1))
+        if eff_stride > 1:
+            offset = (
+                int(torch.randint(0, eff_stride, (1,), generator=self._generator).item())
+                if self.shuffle
+                else 0
+            )
+            base_idx = torch.arange(offset, n, eff_stride, dtype=torch.long)
+        else:
+            base_idx = torch.arange(n, dtype=torch.long)
+
+        if self.shuffle:
+            perm = torch.randperm(len(base_idx), generator=self._generator)
+            order = base_idx[perm].to(self.device)
+        else:
+            order = base_idx.to(self.device)
+
+        for start in range(0, len(order), self.batch_size):
+            b_idx = order[start : start + self.batch_size]
+            w_idx = self.window_idxs[b_idx]
+            xw = self.waveforms[w_idx]
+            xt = self.features[w_idx]
+            yc = self.y_center[b_idx]
+            if self.use_seq_targets:
+                yield xw, xt, yc, self.y_center[w_idx]
+            else:
+                yield xw, xt, yc
+
+
 def make_dataloader(
     dataset: Dataset,
     batch_size: int,

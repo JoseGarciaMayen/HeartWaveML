@@ -105,6 +105,7 @@ def test_run_wave_sequence_cv_cpu_and_artifacts(tmp_path, temporal_type):
             "epochs": 1,
             "batch_size": 8,
             "val_batch_size": 16,
+            "train_stride": 2,
             "patience": 1,
             "use_amp": False,
         },
