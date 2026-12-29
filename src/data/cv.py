@@ -36,48 +36,37 @@ class SequenceFold:
     scaler: StandardScaler | None = None
 
 
-def load_ds1_features(
-    interim_path: str | Path = DEFAULT_INTERIM_PATH,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    """Load DS1 beats only (excluding class 4 and remapping Fusion 3 -> 2)."""
-    if DS1_RECORDS & DS2_RECORDS:
-        raise ValueError("DS1_RECORDS and DS2_RECORDS must be disjoint.")
-
-    df = pd.read_csv(interim_path)
-    df = df[df["class"] != 4].reset_index(drop=True)
-    df["class"] = df["class"].replace({3: 2})
-    df["record"] = df["record"].astype(str)
-    df = df[df["record"].isin(DS1_RECORDS)].reset_index(drop=True)
-
-    excluded = {"class", "record", "beat_center"}
-    feature_cols = [c for c in df.columns if c not in excluded and not c.startswith("sample_")]
-    X_raw = df[feature_cols].to_numpy(dtype=np.float32)
-    y = df["class"].to_numpy(dtype=np.int64)
-    records = df["record"].to_numpy(dtype=str)
-    return X_raw, y, records, feature_cols
-
-
-def load_ds1_dataset(
+def _load_split_dataset(
+    allowed_records: set[str] | frozenset[str],
     interim_path: str | Path | None = None,
     *,
     feature_mode: str = "base",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    """Load DS1 features in 'base', 'patient_rel', or 'hybrid' mode (DS2 excluded)."""
     if feature_mode not in VALID_FEATURE_MODES:
         expected = ", ".join(VALID_FEATURE_MODES)
         raise ValueError(f"Unknown feature_mode '{feature_mode}'. Expected one of: {expected}.")
-
-    if feature_mode == "base":
-        return load_ds1_features(interim_path or DEFAULT_INTERIM_PATH)
-
     if DS1_RECORDS & DS2_RECORDS:
         raise ValueError("DS1_RECORDS and DS2_RECORDS must be disjoint.")
+
+    if feature_mode == "base":
+        df = pd.read_csv(interim_path or DEFAULT_INTERIM_PATH)
+        df = df[df["class"] != 4].reset_index(drop=True)
+        df["class"] = df["class"].replace({3: 2})
+        df["record"] = df["record"].astype(str)
+        df = df[df["record"].isin(allowed_records)].reset_index(drop=True)
+
+        excluded = {"class", "record", "beat_center"}
+        feature_cols = [c for c in df.columns if c not in excluded and not c.startswith("sample_")]
+        X_raw = df[feature_cols].to_numpy(dtype=np.float32)
+        y = df["class"].to_numpy(dtype=np.int64)
+        records = df["record"].to_numpy(dtype=str)
+        return X_raw, y, records, feature_cols
 
     df = pd.read_csv(interim_path or DEFAULT_FULL_INTERIM_PATH)
     df = df[df["class"] != 4].reset_index(drop=True)
     df["class"] = df["class"].replace({3: 2})
     df["record"] = df["record"].astype(str)
-    df = df[df["record"].isin(DS1_RECORDS)].reset_index(drop=True)
+    df = df[df["record"].isin(allowed_records)].reset_index(drop=True)
 
     sample_cols = sorted(
         [c for c in df.columns if c.startswith("sample_")],
@@ -96,6 +85,31 @@ def load_ds1_dataset(
         X_base, waveforms, records, base_cols, feature_mode=feature_mode
     )
     return X_out, y, records, feat_cols
+
+
+def load_ds1_features(
+    interim_path: str | Path = DEFAULT_INTERIM_PATH,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Load DS1 beats only (excluding class 4 and remapping Fusion 3 -> 2)."""
+    return _load_split_dataset(DS1_RECORDS, interim_path, feature_mode="base")
+
+
+def load_ds1_dataset(
+    interim_path: str | Path | None = None,
+    *,
+    feature_mode: str = "base",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Load DS1 features in 'base', 'patient_rel', or 'hybrid' mode (DS2 excluded)."""
+    return _load_split_dataset(DS1_RECORDS, interim_path, feature_mode=feature_mode)
+
+
+def load_ds2_dataset(
+    interim_path: str | Path | None = None,
+    *,
+    feature_mode: str = "base",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Load DS2 features in 'base', 'patient_rel', or 'hybrid' mode (DS1 excluded)."""
+    return _load_split_dataset(DS2_RECORDS, interim_path, feature_mode=feature_mode)
 
 
 def build_record_windows(
@@ -272,13 +286,13 @@ def build_record_window_indices(records: np.ndarray, window: int) -> np.ndarray:
     return idxs
 
 
-def load_ds1_wave_dataset(
+def _load_split_wave_dataset(
+    allowed_records: set[str] | frozenset[str],
     interim_path: str | Path | None = None,
     *,
     feature_mode: str = "patient_rel",
     wave_mode: str = "raw",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    """Load DS1 normalized waveforms and patient-relative tabular features."""
     if feature_mode not in VALID_PATIENT_FEATURE_MODES:
         expected = ", ".join(VALID_PATIENT_FEATURE_MODES)
         raise ValueError(f"Unknown feature_mode '{feature_mode}'. Expected one of: {expected}.")
@@ -292,7 +306,7 @@ def load_ds1_wave_dataset(
     df = df[df["class"] != 4].reset_index(drop=True)
     df["class"] = df["class"].replace({3: 2})
     df["record"] = df["record"].astype(str)
-    df = df[df["record"].isin(DS1_RECORDS)].reset_index(drop=True)
+    df = df[df["record"].isin(allowed_records)].reset_index(drop=True)
 
     sample_cols = sorted(
         [c for c in df.columns if c.startswith("sample_")],
@@ -313,6 +327,30 @@ def load_ds1_wave_dataset(
         X_base, waveforms, records, base_cols, feature_mode=feature_mode
     )
     return X_wave, X_tab, y, records, feat_cols
+
+
+def load_ds1_wave_dataset(
+    interim_path: str | Path | None = None,
+    *,
+    feature_mode: str = "patient_rel",
+    wave_mode: str = "raw",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Load DS1 normalized waveforms and patient-relative tabular features."""
+    return _load_split_wave_dataset(
+        DS1_RECORDS, interim_path, feature_mode=feature_mode, wave_mode=wave_mode
+    )
+
+
+def load_ds2_wave_dataset(
+    interim_path: str | Path | None = None,
+    *,
+    feature_mode: str = "patient_rel",
+    wave_mode: str = "raw",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Load DS2 normalized waveforms and patient-relative tabular features."""
+    return _load_split_wave_dataset(
+        DS2_RECORDS, interim_path, feature_mode=feature_mode, wave_mode=wave_mode
+    )
 
 
 def iter_wave_sequence_folds(

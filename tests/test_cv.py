@@ -9,6 +9,8 @@ from src.data.cv import (
     iter_sequence_folds,
     load_ds1_dataset,
     load_ds1_features,
+    load_ds2_dataset,
+    load_ds2_wave_dataset,
     make_patient_folds,
 )
 from src.data.splitter import DS1_RECORDS, DS2_RECORDS
@@ -154,3 +156,49 @@ def test_load_ds1_dataset_patient_rel_and_hybrid(tmp_path):
     assert np.isfinite(X_hyb).all()
     assert np.array_equal(y_pat, y_hyb)
     assert np.array_equal(recs_pat, recs_hyb)
+
+
+def test_load_ds2_dataset_and_wave_exclude_ds1_and_class4(tmp_path):
+    rng = np.random.default_rng(13)
+    ds1_rec = sorted(DS1_RECORDS)[0]
+    ds2_rec = sorted(DS2_RECORDS)[0]
+
+    rows: list[dict] = []
+    for rec, n_rows in ((ds1_rec, 8), (ds2_rec, 12)):
+        for i in range(n_rows):
+            row = {f"sample_{j}": float(rng.normal()) for j in range(30)}
+            for j in range(4):
+                row[f"f{j}"] = float(rng.normal())
+            if rec == ds2_rec and i == 11:
+                row["class"] = 4
+            elif rec == ds2_rec and i == 10:
+                row["class"] = 3
+            else:
+                row["class"] = i % 3
+            row["record"] = rec
+            rows.append(row)
+
+    csv_path = tmp_path / "full_split.csv"
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+
+    X_base, y_base, recs_base, cols_base = load_ds2_dataset(csv_path, feature_mode="base")
+    assert cols_base == ["f0", "f1", "f2", "f3"]
+    assert X_base.shape == (11, 4)
+    assert y_base[-1] == 2
+    assert set(recs_base.tolist()) == {ds2_rec}
+
+    X_pat, y_pat, recs_pat, cols_pat = load_ds2_dataset(csv_path, feature_mode="patient_rel")
+    assert X_pat.shape == (11, 19)
+    assert len(cols_pat) == 19
+    assert np.array_equal(y_pat, y_base)
+    assert np.array_equal(recs_pat, recs_base)
+
+    X_w, X_tab, y_w, recs_w, cols_w = load_ds2_wave_dataset(
+        csv_path, feature_mode="patient_rel", wave_mode="raw"
+    )
+    assert X_w.shape == (11, 2, 30)
+    assert X_tab.shape == (11, 19)
+    assert len(cols_w) == 19
+    assert np.array_equal(y_w, y_base)
+    assert np.array_equal(recs_w, recs_base)
+    assert np.isfinite(X_w).all() and np.isfinite(X_tab).all()
