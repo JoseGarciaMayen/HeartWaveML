@@ -16,7 +16,12 @@ CWT_FREQS_HZ: tuple[float, ...] = (
     80.0,
 )
 VALID_WAVE_MODES: tuple[str, ...] = ("raw", "raw_diff", "raw_cwt_diff")
-VALID_PATIENT_FEATURE_MODES: tuple[str, ...] = ("patient_rel", "hybrid", "patient_rel_q80")
+VALID_PATIENT_FEATURE_MODES: tuple[str, ...] = (
+    "patient_rel",
+    "hybrid",
+    "patient_rel_q80",
+    "patient_rel_q80_clean",
+)
 
 RR_BASE_COLS: tuple[str, ...] = (
     "rr_pre",
@@ -31,6 +36,8 @@ RR_BASE_COLS: tuple[str, ...] = (
     "rr_rmssd",
 )
 RR_DURATION_COLS: tuple[str, ...] = ("rr_pre", "rr_post", "rr_local_mean", "rr_global_mean")
+RR_BEAT_DURATION_COLS: tuple[str, ...] = ("rr_pre", "rr_post")
+RR_BG_COLS: tuple[str, ...] = ("rr_local_mean", "rr_global_mean", "rr_local_std", "rr_rmssd")
 RR_RATIO_COLS: tuple[str, ...] = (
     "rr_ratio",
     "rr_pre_norm_local",
@@ -177,6 +184,9 @@ def compute_record_relative_features(
 def compute_record_q80_rr_features(
     X_base: np.ndarray,
     base_cols: list[str],
+    *,
+    soft_log: bool = False,
+    self_center_bg: bool = False,
 ) -> tuple[np.ndarray, list[str]]:
     """Scale RR features by record MAD using Q80 and 1.0 anchors instead of Q50."""
     x = np.asarray(X_base, dtype=np.float32)
@@ -198,21 +208,43 @@ def compute_record_q80_rr_features(
     scale_pre = 1.4826 * mad_pre if mad_pre > 1e-6 else (std_pre if std_pre > 1e-6 else 1.0)
     q80_pre = float(np.quantile(pre, 0.80))
 
-    dur_set = set(RR_DURATION_COLS)
+    dur_set = set(RR_BEAT_DURATION_COLS if self_center_bg else RR_DURATION_COLS)
     ratio_set = set(RR_RATIO_COLS)
+    bg_set = set(RR_BG_COLS)
     out_cols: list[np.ndarray] = []
     for col in rr_cols:
         vals = x[:, idx[col]].astype(np.float64)
-        if col in dur_set:
-            out_cols.append(np.clip((vals - q80_pre) / scale_pre, -10.0, 10.0))
+        if self_center_bg and col in bg_set:
+            med_c = float(np.median(vals))
+            mad_c = float(np.median(np.abs(vals - med_c)))
+            std_c = float(np.std(vals))
+            scale_c = 1.4826 * mad_c if mad_c > 1e-6 else (std_c if std_c > 1e-6 else 1.0)
+            z = (vals - med_c) / scale_c
+            if soft_log:
+                out_cols.append(np.clip(np.sign(z) * np.log1p(np.abs(z)), -5.0, 5.0))
+            else:
+                out_cols.append(np.clip(z, -10.0, 10.0))
+        elif col in dur_set:
+            z = (vals - q80_pre) / scale_pre
+            if soft_log:
+                out_cols.append(np.clip(np.sign(z) * np.log1p(np.abs(z)), -5.0, 5.0))
+            else:
+                out_cols.append(np.clip(z, -10.0, 10.0))
         elif col in ratio_set:
             med_c = float(np.median(vals))
             mad_c = float(np.median(np.abs(vals - med_c)))
             std_c = float(np.std(vals))
             scale_c = 1.4826 * mad_c if mad_c > 1e-6 else (std_c if std_c > 1e-6 else 1.0)
-            out_cols.append(np.clip((vals - 1.0) / scale_c, -10.0, 10.0))
+            z = (vals - 1.0) / scale_c
+            if soft_log:
+                out_cols.append(np.clip(np.sign(z) * np.log1p(np.abs(z)), -5.0, 5.0))
+            else:
+                out_cols.append(np.clip(z, -10.0, 10.0))
         else:
-            out_cols.append(np.clip(vals / scale_pre, 0.0, 10.0))
+            if soft_log:
+                out_cols.append(np.clip(np.log1p(np.maximum(vals, 0.0) / scale_pre), 0.0, 5.0))
+            else:
+                out_cols.append(np.clip(vals / scale_pre, 0.0, 10.0))
 
     return np.column_stack(out_cols).astype(np.float32, copy=False), [f"{c}_q80" for c in rr_cols]
 
@@ -264,6 +296,7 @@ def build_patient_feature_matrix(
 
     if "rr_pre" not in base_cols:
         raise ValueError(f"feature_mode '{feature_mode}' requires 'rr_pre' in base_cols.")
+    use_clean = feature_mode == "patient_rel_q80_clean"
     rr_set = set(RR_BASE_COLS)
     morph_indices = [i for i, c in enumerate(base_cols) if c not in rr_set]
     morph_cols = [base_cols[i] for i in morph_indices]
@@ -278,7 +311,9 @@ def build_patient_feature_matrix(
         w_rec = w_arr[pos]
         x_morph_out[pos] = compute_record_relative_features(x_rec[:, morph_indices])
         x_tmpl_out[pos] = compute_record_template_features(w_rec)
-        x_rr_out[pos], rr_q80_cols = compute_record_q80_rr_features(x_rec, base_cols)
+        x_rr_out[pos], rr_q80_cols = compute_record_q80_rr_features(
+            x_rec, base_cols, soft_log=use_clean, self_center_bg=use_clean
+        )
     out_cols = [f"{c}_rel" for c in morph_cols] + list(TEMPLATE_FEATURE_NAMES) + rr_q80_cols
     return np.concatenate([x_morph_out, x_tmpl_out, x_rr_out], axis=1), out_cols
 

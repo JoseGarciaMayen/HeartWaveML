@@ -129,12 +129,15 @@ def build_s_ref_features_and_waveforms(
                 X_tab[pos] = np.concatenate([x_rel, x_tmpl], axis=1)
             else:
                 X_tab[pos] = np.concatenate([x_rec, x_rel, x_tmpl], axis=1)
-        elif feature_mode == "patient_rel_q80":
+        elif feature_mode in {"patient_rel_q80", "patient_rel_q80_clean"}:
+            use_clean = feature_mode == "patient_rel_q80_clean"
             x_morph_rec = x_rec[:, morph_indices]
             s_center = np.median(x_morph_rec[s_local], axis=0)
             x_morph_rel = compute_record_relative_features(x_morph_rec, center=s_center)
             x_tmpl = compute_record_template_features(w_rec, template=s_tmpl_raw)
-            x_rhythm, _ = compute_record_q80_rr_features(x_rec, base_cols)
+            x_rhythm, _ = compute_record_q80_rr_features(
+                x_rec, base_cols, soft_log=use_clean, self_center_bg=use_clean
+            )
             X_tab[pos] = np.concatenate([x_morph_rel, x_tmpl, x_rhythm], axis=1)
 
     return X_wave, X_tab, feat_cols

@@ -295,3 +295,89 @@ def test_compute_record_q80_rr_features_and_mode():
         x_mod, w_mod, records, full_cols, feature_mode="patient_rel_q80"
     )
     assert np.array_equal(x_q80[records == "101"], x_q80_mod[records == "101"])
+
+
+def test_compute_record_q80_rr_features_clean_and_mode():
+    rng = np.random.default_rng(61)
+    base_cols = list(RR_BASE_COLS)
+    idx = {name: i for i, name in enumerate(base_cols)}
+
+    # Bimodal rhythm: 70% regular short beats (~0.5s) + 30% slow pauses (~1.5s).
+    n = 100
+    pre = np.concatenate([rng.normal(0.5, 0.03, 70), rng.normal(1.5, 0.05, 30)])
+    post = pre.copy()
+    x = np.zeros((n, len(base_cols)), dtype=np.float32)
+    x[:, idx["rr_pre"]] = pre
+    x[:, idx["rr_post"]] = post
+    x[:, idx["rr_local_mean"]] = rng.normal(0.75, 0.08, n)
+    x[:, idx["rr_global_mean"]] = rng.normal(0.75, 0.02, n)
+    x[:, idx["rr_ratio"]] = 1.0
+    x[:, idx["rr_pre_norm_local"]] = pre / 0.75
+    x[:, idx["rr_post_norm_local"]] = post / 0.75
+    x[:, idx["rr_pre_norm_global"]] = pre / 0.75
+    x[:, idx["rr_local_std"]] = rng.normal(0.6, 0.1, n)
+    x[:, idx["rr_rmssd"]] = rng.normal(0.8, 0.15, n)
+
+    out_c, out_cols = compute_record_q80_rr_features(
+        x, base_cols, soft_log=True, self_center_bg=True
+    )
+    assert out_c.shape == (n, len(base_cols))
+    assert out_cols == [f"{c}_q80" for c in base_cols]
+    assert np.isfinite(out_c).all()
+
+    # Background/variability cols are self-centered at 0.0 regardless of bimodal shift.
+    for col in ("rr_local_mean", "rr_global_mean", "rr_local_std", "rr_rmssd"):
+        assert abs(float(np.median(out_c[:, idx[col]]))) < 1e-4
+    # Beat-level rr_pre still separates short beats strongly from slow pauses.
+    assert float(np.median(out_c[:70, idx["rr_pre"]])) < -1.5
+    assert float(np.median(out_c[70:, idx["rr_pre"]])) >= 0.0
+
+    # Exact multiplicative RR-scale invariance.
+    x_scaled = x.copy()
+    for col in (
+        "rr_pre",
+        "rr_post",
+        "rr_local_mean",
+        "rr_global_mean",
+        "rr_local_std",
+        "rr_rmssd",
+    ):
+        x_scaled[:, idx[col]] *= 1.5
+    out_scaled, _ = compute_record_q80_rr_features(
+        x_scaled, base_cols, soft_log=True, self_center_bg=True
+    )
+    assert np.allclose(out_c, out_scaled, atol=1e-5)
+
+    single, _ = compute_record_q80_rr_features(x[:1], base_cols, soft_log=True, self_center_bg=True)
+    assert single.shape == (1, len(base_cols))
+    assert np.isfinite(single).all()
+
+    beats_a, _ = _synthetic_beats(length=60)
+    beats_b, _ = _synthetic_beats(length=60)
+    waveforms = np.concatenate([beats_a, beats_b], axis=0)
+    morph_cols = ["m0", "m1", "m2"]
+    full_cols = morph_cols + list(RR_BASE_COLS)
+    x_full = rng.normal(loc=0.5, scale=0.3, size=(len(waveforms), len(full_cols))).astype(
+        np.float32
+    )
+    x_full[:, 3] = rng.uniform(0.4, 1.2, size=len(waveforms)).astype(np.float32)
+    x_full[:, 4] = rng.uniform(0.4, 1.2, size=len(waveforms)).astype(np.float32)
+    records = np.array(["101"] * len(beats_a) + ["201"] * len(beats_b), dtype=str)
+
+    x_m, cols_m = build_patient_feature_matrix(
+        x_full, waveforms, records, full_cols, feature_mode="patient_rel_q80_clean"
+    )
+    assert x_m.shape == (len(waveforms), len(morph_cols) + len(TEMPLATE_FEATURE_NAMES) + 10)
+    assert cols_m == (
+        [f"{c}_rel" for c in morph_cols]
+        + list(TEMPLATE_FEATURE_NAMES)
+        + [f"{c}_q80" for c in RR_BASE_COLS]
+    )
+    x_mod = x_full.copy()
+    w_mod = waveforms.copy()
+    x_mod[records == "201"] += 40.0
+    w_mod[records == "201"] *= -3.0
+    x_m_mod, _ = build_patient_feature_matrix(
+        x_mod, w_mod, records, full_cols, feature_mode="patient_rel_q80_clean"
+    )
+    assert np.array_equal(x_m[records == "101"], x_m_mod[records == "101"])

@@ -93,15 +93,14 @@ def test_s_ref_inverts_global_reference():
     X_rr = rng.normal(size=(26, len(rr_cols))).astype(np.float32)
     X_rr[:, 2] = 0.85
     X_rr[:, 3] = 0.85
-    Xw_q80_n = build_patient_waveforms(waves, records, wave_mode="raw")
-    Xt_q80_n, _ = build_patient_feature_matrix(
-        X_rr, waves, records, rr_cols, feature_mode="patient_rel_q80"
-    )
-    Xw_q80_s, Xt_q80_s, _ = build_s_ref_features_and_waveforms(
-        X_rr, waves, y, records, rr_cols, feature_mode="patient_rel_q80", wave_mode="raw"
-    )
-    assert np.mean(np.abs(Xw_q80_s[y == 1, 1])) < np.mean(np.abs(Xw_q80_n[y == 1, 1]))
-    assert np.array_equal(Xt_q80_n[:, -len(RR_BASE_COLS) :], Xt_q80_s[:, -len(RR_BASE_COLS) :])
+    for mode in ("patient_rel_q80", "patient_rel_q80_clean"):
+        Xw_q80_n = build_patient_waveforms(waves, records, wave_mode="raw")
+        Xt_q80_n, _ = build_patient_feature_matrix(X_rr, waves, records, rr_cols, feature_mode=mode)
+        Xw_q80_s, Xt_q80_s, _ = build_s_ref_features_and_waveforms(
+            X_rr, waves, y, records, rr_cols, feature_mode=mode, wave_mode="raw"
+        )
+        assert np.mean(np.abs(Xw_q80_s[y == 1, 1])) < np.mean(np.abs(Xw_q80_n[y == 1, 1]))
+        assert np.array_equal(Xt_q80_n[:, -len(RR_BASE_COLS) :], Xt_q80_s[:, -len(RR_BASE_COLS) :])
 
 
 def test_stress_ds1_rejects_non_ds1_checkpoint(tmp_path):
