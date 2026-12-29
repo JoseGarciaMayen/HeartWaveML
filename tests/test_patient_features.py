@@ -6,6 +6,8 @@ import pytest
 from src.data.patient_features import (
     TEMPLATE_FEATURE_NAMES,
     build_patient_feature_matrix,
+    build_patient_waveforms,
+    compute_record_normalized_waveforms,
     compute_record_relative_features,
     compute_record_template_features,
 )
@@ -116,3 +118,37 @@ def test_build_patient_feature_matrix_isolation_and_modes():
     )
     mask_a = records == "101"
     assert np.array_equal(x_pat[mask_a], x_pat_mod[mask_a])
+
+
+def test_compute_record_normalized_waveforms_and_isolation():
+    beats, labels = _synthetic_beats(length=60)
+    out = compute_record_normalized_waveforms(beats)
+    assert out.shape == (len(beats), 2, 60)
+    assert out.dtype == np.float32
+    assert np.isfinite(out).all()
+
+    out_scaled = compute_record_normalized_waveforms(beats * 4.5 + 3.0)
+    assert np.allclose(out, out_scaled, atol=1e-4)
+
+    # Channel 1 is the residual against the median beat, near zero for normal beats.
+    assert np.max(np.abs(out[labels == 0, 1])) < 1e-4
+    # Abnormal beats preserve strong residual contrast.
+    assert np.linalg.norm(out[labels == 2, 1]) > 1.0
+
+    single = compute_record_normalized_waveforms(
+        np.linspace(-1.0, 1.0, 30, dtype=np.float32)[None, :]
+    )
+    assert single.shape == (1, 2, 30)
+    assert np.isfinite(single).all()
+
+    zeros = compute_record_normalized_waveforms(np.zeros((4, 30), dtype=np.float32))
+    assert np.isfinite(zeros).all()
+
+    beats_b, _ = _synthetic_beats(length=60)
+    combined = np.concatenate([beats, beats_b], axis=0)
+    recs = np.array(["101"] * len(beats) + ["201"] * len(beats_b), dtype=str)
+    bw = build_patient_waveforms(combined, recs)
+    combined_mod = combined.copy()
+    combined_mod[recs == "201"] *= -10.0
+    bw_mod = build_patient_waveforms(combined_mod, recs)
+    assert np.array_equal(bw[recs == "101"], bw_mod[recs == "101"])

@@ -101,6 +101,60 @@ class BeatDataset(Dataset):
         return self.x_signal[idx], self.x_tab[idx], self.y[idx]
 
 
+class WaveSeqWindowDataset(Dataset):
+    """Memory-efficient lazy window dataset returning waveform + tabular beat sequences."""
+
+    def __init__(
+        self,
+        waveforms,
+        features,
+        y_center,
+        window_idxs,
+        *,
+        use_seq_targets: bool = True,
+    ) -> None:
+        self.waveforms = torch.as_tensor(waveforms, dtype=torch.float32)
+        self.features = torch.as_tensor(features, dtype=torch.float32)
+        self.y_center = torch.as_tensor(y_center, dtype=torch.long)
+        self.window_idxs = torch.as_tensor(window_idxs, dtype=torch.long)
+        self.use_seq_targets = bool(use_seq_targets)
+
+        if self.waveforms.ndim != 3:
+            raise ValueError(
+                f"Expected waveforms to be 3D (N, C, L), got shape {tuple(self.waveforms.shape)}"
+            )
+        if self.features.ndim != 2:
+            raise ValueError(
+                f"Expected features to be 2D (N, F), got shape {tuple(self.features.shape)}"
+            )
+        if self.y_center.ndim != 1:
+            raise ValueError(
+                f"Expected y_center to be 1D (N,), got shape {tuple(self.y_center.shape)}"
+            )
+        if self.window_idxs.ndim != 2:
+            raise ValueError(
+                f"Expected window_idxs to be 2D (N, W), got shape {tuple(self.window_idxs.shape)}"
+            )
+        n = len(self.y_center)
+        if not (len(self.waveforms) == len(self.features) == len(self.window_idxs) == n):
+            raise ValueError(
+                f"Mismatched lengths: waveforms={len(self.waveforms)}, "
+                f"features={len(self.features)}, y_center={n}, window_idxs={len(self.window_idxs)}"
+            )
+
+    def __len__(self) -> int:
+        return len(self.y_center)
+
+    def __getitem__(self, idx: int):
+        w_idx = self.window_idxs[idx]
+        xw = self.waveforms[w_idx]
+        xt = self.features[w_idx]
+        yc = self.y_center[idx]
+        if self.use_seq_targets:
+            return xw, xt, yc, self.y_center[w_idx]
+        return xw, xt, yc
+
+
 def make_dataloader(
     dataset: Dataset,
     batch_size: int,

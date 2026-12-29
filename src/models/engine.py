@@ -43,13 +43,11 @@ def _forward_batch(
     dual_input: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if dual_input:
-        x_sig, x_tab, y = batch
-        y_dev = y.to(device, non_blocking=True)
-        logits = model(
-            x_sig.to(device, non_blocking=True),
-            x_tab.to(device, non_blocking=True),
-        )
-        return logits, y_dev, y_dev
+        x_sig = batch[0].to(device, non_blocking=True)
+        x_tab = batch[1].to(device, non_blocking=True)
+        y_eval = batch[2].to(device, non_blocking=True)
+        y_target = batch[3].to(device, non_blocking=True) if len(batch) >= 4 else y_eval
+        return model(x_sig, x_tab), y_eval, y_target
 
     x = batch[0].to(device, non_blocking=True)
     y_center = batch[1].to(device, non_blocking=True)
@@ -77,7 +75,7 @@ def _select_loss_logits(
     center_idx: int | None,
     dual_input: bool,
 ) -> torch.Tensor:
-    if not dual_input and center_idx is not None and logits.ndim == 3 and y_target.ndim == 1:
+    if center_idx is not None and logits.ndim == 3 and y_target.ndim == 1:
         return logits[:, center_idx, :]
     return logits
 
@@ -90,8 +88,10 @@ def _collect_predictions(
     center_idx: int | None = None,
     dual_input: bool = False,
     loss_fn=None,
+    use_amp: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, float | None]:
     target_device = resolve_device(device)
+    amp_enabled = bool(use_amp and target_device.type == "cuda")
     model.eval()
     logits_chunks: list[np.ndarray] = []
     y_chunks: list[np.ndarray] = []
@@ -100,22 +100,25 @@ def _collect_predictions(
 
     with torch.inference_mode():
         for batch in loader:
-            logits, y_eval, y_target = _forward_batch(
-                model, batch, target_device, dual_input=dual_input
-            )
-            if loss_fn is not None:
-                loss_logits = _select_loss_logits(
-                    logits, y_target, center_idx=center_idx, dual_input=dual_input
+            with torch.amp.autocast("cuda", enabled=amp_enabled):
+                logits, y_eval, y_target = _forward_batch(
+                    model, batch, target_device, dual_input=dual_input
                 )
-                loss = loss_fn(loss_logits, y_target)
-                batch_size = int(y_eval.size(0))
-                total_loss += float(loss.item()) * batch_size
-                total_samples += batch_size
+                if loss_fn is not None:
+                    loss_logits = _select_loss_logits(
+                        logits, y_target, center_idx=center_idx, dual_input=dual_input
+                    )
+                    loss = loss_fn(loss_logits, y_target)
+                    batch_size = int(y_eval.size(0))
+                    total_loss += float(loss.item()) * batch_size
+                    total_samples += batch_size
 
             eval_logits = (
-                logits[:, center_idx, :] if (not dual_input and center_idx is not None) else logits
+                logits[:, center_idx, :]
+                if (center_idx is not None and logits.ndim == 3)
+                else logits
             )
-            logits_chunks.append(eval_logits.detach().cpu().numpy())
+            logits_chunks.append(eval_logits.detach().float().cpu().numpy())
             y_chunks.append(y_eval.detach().cpu().numpy())
 
     avg_loss = (total_loss / max(total_samples, 1)) if loss_fn is not None else None
@@ -132,25 +135,38 @@ def train_one_epoch(
     center_idx: int | None = None,
     dual_input: bool = False,
     grad_clip: float | None = None,
+    use_amp: bool = False,
+    scaler: torch.amp.GradScaler | None = None,
 ) -> float:
     target_device = resolve_device(device)
+    amp_enabled = bool(use_amp and target_device.type == "cuda")
     model.train()
     total_loss = 0.0
     total_samples = 0
 
     for batch in loader:
         optimizer.zero_grad(set_to_none=True)
-        logits, y_eval, y_target = _forward_batch(
-            model, batch, target_device, dual_input=dual_input
-        )
-        loss_logits = _select_loss_logits(
-            logits, y_target, center_idx=center_idx, dual_input=dual_input
-        )
-        loss = loss_fn(loss_logits, y_target)
-        loss.backward()
-        if grad_clip is not None:
-            nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-        optimizer.step()
+        with torch.amp.autocast("cuda", enabled=amp_enabled):
+            logits, y_eval, y_target = _forward_batch(
+                model, batch, target_device, dual_input=dual_input
+            )
+            loss_logits = _select_loss_logits(
+                logits, y_target, center_idx=center_idx, dual_input=dual_input
+            )
+            loss = loss_fn(loss_logits, y_target)
+
+        if scaler is not None and scaler.is_enabled():
+            scaler.scale(loss).backward()
+            if grad_clip is not None:
+                scaler.unscale_(optimizer)
+                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            if grad_clip is not None:
+                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            optimizer.step()
 
         batch_size = int(y_eval.size(0))
         total_loss += float(loss.item()) * batch_size
@@ -166,6 +182,7 @@ def predict_logits(
     *,
     center_idx: int | None = None,
     dual_input: bool = False,
+    use_amp: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     logits, y_true, _ = _collect_predictions(
         model,
@@ -174,6 +191,7 @@ def predict_logits(
         center_idx=center_idx,
         dual_input=dual_input,
         loss_fn=None,
+        use_amp=use_amp,
     )
     return logits, y_true
 
@@ -186,6 +204,7 @@ def evaluate_loader(
     center_idx: int | None = None,
     dual_input: bool = False,
     loss_fn=None,
+    use_amp: bool = False,
 ) -> dict[str, float]:
     all_logits, y_true, avg_loss = _collect_predictions(
         model,
@@ -194,6 +213,7 @@ def evaluate_loader(
         center_idx=center_idx,
         dual_input=dual_input,
         loss_fn=loss_fn,
+        use_amp=use_amp,
     )
     metrics = compute_metrics(y_true, np.argmax(all_logits, axis=1))
     if avg_loss is not None:
@@ -262,6 +282,7 @@ def fit(
     patience: int = 10,
     grad_clip: float | None = None,
     scheduler=None,
+    use_amp: bool = False,
     checkpoint_path: str | Path | None = None,
     model_type: str = "unknown",
     model_config: dict | None = None,
@@ -270,6 +291,7 @@ def fit(
 ) -> TrainResult:
     target_device = resolve_device(device)
     model.to(target_device)
+    scaler = torch.amp.GradScaler("cuda", enabled=bool(use_amp and target_device.type == "cuda"))
 
     best_f1_macro = -1.0
     best_epoch = 0
@@ -289,6 +311,8 @@ def fit(
             center_idx=center_idx,
             dual_input=dual_input,
             grad_clip=grad_clip,
+            use_amp=use_amp,
+            scaler=scaler,
         )
         val_metrics = evaluate_loader(
             model,
@@ -297,6 +321,7 @@ def fit(
             center_idx=center_idx,
             dual_input=dual_input,
             loss_fn=loss_fn,
+            use_amp=use_amp,
         )
 
         row: dict[str, float] = {

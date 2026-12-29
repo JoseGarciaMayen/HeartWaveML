@@ -8,6 +8,7 @@ import torch.nn as nn
 from src.models.datasets import (
     BeatDataset,
     EcgWindowDataset,
+    WaveSeqWindowDataset,
     make_dataloader,
 )
 from src.models.engine import (
@@ -267,3 +268,58 @@ def test_fit_steps_cosine_and_plateau_schedulers():
         verbose=False,
     )
     assert sched_plat.last_epoch == 4
+
+
+class _TinyDualSeqModel(nn.Module):
+    def __init__(self, c_in: int = 2, n_tab: int = 4, num_classes: int = 3) -> None:
+        super().__init__()
+        self.wave_proj = nn.Linear(c_in, 4)
+        self.tab_proj = nn.Linear(n_tab, 4)
+        self.head = nn.Linear(8, num_classes)
+
+    def forward(self, x_wave: torch.Tensor, x_tab: torch.Tensor) -> torch.Tensor:
+        w_feat = self.wave_proj(x_wave.mean(dim=-1))
+        t_feat = self.tab_proj(x_tab)
+        return self.head(torch.cat([w_feat, t_feat], dim=-1))
+
+
+def test_fit_evaluate_predict_dual_input_sequence():
+    seed_everything(21)
+    rng = np.random.default_rng(21)
+    n, c, length, n_tab = 18, 2, 16, 4
+    waves = rng.standard_normal((n, c, length)).astype(np.float32)
+    tabs = rng.standard_normal((n, n_tab)).astype(np.float32)
+    y = np.tile(np.array([0, 1, 2], dtype=np.int64), 6)
+    win_idxs = np.clip(np.arange(n)[:, None] + np.arange(-2, 3)[None, :], 0, n - 1)
+
+    for use_seq in (True, False):
+        ds = WaveSeqWindowDataset(waves, tabs, y, win_idxs, use_seq_targets=use_seq)
+        dl = make_dataloader(ds, batch_size=6, shuffle=False, pin_memory=False)
+        model = _TinyDualSeqModel(c_in=c, n_tab=n_tab)
+        opt = torch.optim.Adam(model.parameters(), lr=0.05)
+        criterion = SequenceCrossEntropyLoss()
+
+        res = fit(
+            model,
+            dl,
+            dl,
+            opt,
+            criterion,
+            epochs=2,
+            device="cpu",
+            center_idx=2,
+            dual_input=True,
+            use_amp=True,
+            patience=2,
+            verbose=False,
+        )
+        assert len(res.history) == 2
+        assert "val_loss" in res.history[0]
+        metrics = evaluate_loader(
+            model, dl, "cpu", center_idx=2, dual_input=True, loss_fn=criterion
+        )
+        assert np.isfinite(metrics["val_loss"])
+        logits, y_true = predict_logits(model, dl, "cpu", center_idx=2, dual_input=True)
+        assert logits.shape == (n, 3)
+        assert logits.dtype == np.float32
+        assert np.array_equal(y_true, y)

@@ -7,6 +7,7 @@ import torch
 from src.models.datasets import (
     BeatDataset,
     EcgWindowDataset,
+    WaveSeqWindowDataset,
     make_dataloader,
 )
 
@@ -99,3 +100,23 @@ def test_make_dataloader_batch_shapes_and_seed_reproducibility():
     for (x1, y1), (x2, y2) in zip(batches1, batches2, strict=True):
         assert torch.equal(x1, x2)
         assert torch.equal(y1, y2)
+
+
+def test_wave_seq_window_dataset_shapes():
+    rng = np.random.default_rng(4)
+    waves = rng.standard_normal((10, 2, 30)).astype(np.float32)
+    feats = rng.standard_normal((10, 6)).astype(np.float32)
+    y = np.arange(10, dtype=np.int64) % 3
+    win_idxs = np.clip(np.arange(10)[:, None] + np.arange(-2, 3)[None, :], 0, 9)
+
+    ds_seq = WaveSeqWindowDataset(waves, feats, y, win_idxs, use_seq_targets=True)
+    xw, xt, yc, ys = ds_seq[1]
+    assert xw.shape == (5, 2, 30) and xw.dtype == torch.float32
+    assert xt.shape == (5, 6) and xt.dtype == torch.float32
+    assert yc.shape == () and yc.dtype == torch.long
+    assert ys.shape == (5,) and ys.dtype == torch.long
+    assert np.array_equal(ys.numpy(), y[win_idxs[1]])
+
+    ds_center = WaveSeqWindowDataset(waves, feats, y, win_idxs, use_seq_targets=False)
+    sample = ds_center[1]
+    assert len(sample) == 3

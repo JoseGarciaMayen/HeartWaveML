@@ -155,3 +155,36 @@ def build_patient_feature_matrix(
         np.concatenate([x_arr, x_rel, x_tmpl], axis=1),
         list(base_cols) + rel_cols + list(TEMPLATE_FEATURE_NAMES),
     )
+
+
+def compute_record_normalized_waveforms(waveforms: np.ndarray) -> np.ndarray:
+    """Build 2-channel patient-normalized waveform and median-beat residual: (n, 2, L)."""
+    w = np.asarray(waveforms, dtype=np.float32)
+    if w.ndim != 2 or w.shape[0] < 1 or w.shape[1] < 10:
+        raise ValueError(f"Expected 2D waveforms with n >= 1 and L >= 10, got shape {w.shape}.")
+
+    w_zm = w - w.mean(axis=1, keepdims=True)
+    beat_stds = np.std(w_zm, axis=1)
+    med_std = float(np.median(beat_stds))
+    global_std = float(np.std(w_zm))
+    rec_scale = med_std if med_std > 1e-6 else (global_std if global_std > 1e-6 else 1.0)
+    w_norm = np.clip(w_zm / rec_scale, -10.0, 10.0).astype(np.float32)
+    tmpl = np.median(w_norm, axis=0, keepdims=True)
+    w_diff = np.clip(w_norm - tmpl, -10.0, 10.0).astype(np.float32)
+    return np.stack([w_norm, w_diff], axis=1).astype(np.float32, copy=False)
+
+
+def build_patient_waveforms(waveforms: np.ndarray, records: np.ndarray) -> np.ndarray:
+    """Compute 2-channel normalized waveforms independently per patient record."""
+    w_arr = np.asarray(waveforms, dtype=np.float32)
+    rec_arr = np.asarray(records, dtype=str)
+    if w_arr.ndim != 2 or w_arr.shape[0] < 1 or w_arr.shape[1] < 10:
+        raise ValueError(f"Expected 2D waveforms with n >= 1 and L >= 10, got shape {w_arr.shape}.")
+    if len(w_arr) != len(rec_arr):
+        raise ValueError(f"Mismatched row counts: waveforms={len(w_arr)}, records={len(rec_arr)}.")
+
+    out = np.empty((len(w_arr), 2, w_arr.shape[1]), dtype=np.float32)
+    for rec in pd.unique(rec_arr):
+        pos = np.flatnonzero(rec_arr == rec)
+        out[pos] = compute_record_normalized_waveforms(w_arr[pos])
+    return out
