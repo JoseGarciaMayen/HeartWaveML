@@ -18,10 +18,12 @@ from sklearn.metrics import (
 
 from src.data.cv import DEFAULT_FULL_INTERIM_PATH, build_record_window_indices
 from src.data.patient_features import (
+    RR_BASE_COLS,
     _record_channel_scale,
     build_patient_feature_matrix,
     build_patient_waveforms,
     compute_record_normalized_waveforms,
+    compute_record_q80_rr_features,
     compute_record_relative_features,
     compute_record_template_features,
 )
@@ -98,6 +100,8 @@ def build_s_ref_features_and_waveforms(
     w_arr = np.asarray(waveforms, dtype=np.float32)
     y_arr = np.asarray(y, dtype=np.int64)
     rec_arr = np.asarray(records, dtype=str)
+    rr_set = set(RR_BASE_COLS)
+    morph_indices = [i for i, c in enumerate(base_cols) if c not in rr_set]
 
     for rec in pd.unique(rec_arr):
         pos = np.flatnonzero(rec_arr == rec)
@@ -125,6 +129,13 @@ def build_s_ref_features_and_waveforms(
                 X_tab[pos] = np.concatenate([x_rel, x_tmpl], axis=1)
             else:
                 X_tab[pos] = np.concatenate([x_rec, x_rel, x_tmpl], axis=1)
+        elif feature_mode == "patient_rel_q80":
+            x_morph_rec = x_rec[:, morph_indices]
+            s_center = np.median(x_morph_rec[s_local], axis=0)
+            x_morph_rel = compute_record_relative_features(x_morph_rec, center=s_center)
+            x_tmpl = compute_record_template_features(w_rec, template=s_tmpl_raw)
+            x_rhythm, _ = compute_record_q80_rr_features(x_rec, base_cols)
+            X_tab[pos] = np.concatenate([x_morph_rel, x_tmpl, x_rhythm], axis=1)
 
     return X_wave, X_tab, feat_cols
 

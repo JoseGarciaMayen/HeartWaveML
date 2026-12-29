@@ -5,11 +5,13 @@ import pytest
 
 from src.data.patient_features import (
     CWT_FREQS_HZ,
+    RR_BASE_COLS,
     TEMPLATE_FEATURE_NAMES,
     build_patient_feature_matrix,
     build_patient_waveforms,
     compute_record_cwt_waveforms,
     compute_record_normalized_waveforms,
+    compute_record_q80_rr_features,
     compute_record_relative_features,
     compute_record_template_features,
 )
@@ -220,3 +222,76 @@ def test_compute_record_cwt_waveforms_zero_phase_and_edge_cases():
     )
     assert zeros.shape == (4, 3 + len(CWT_FREQS_HZ), 30)
     assert np.isfinite(zeros).all()
+
+
+def test_compute_record_q80_rr_features_and_mode():
+    rng = np.random.default_rng(37)
+    base_cols = list(RR_BASE_COLS)
+    idx = {name: i for i, name in enumerate(base_cols)}
+
+    # Majority short (70% at ~0.5s) vs minority slow (30% at ~1.0s).
+    n = 100
+    pre = np.concatenate([rng.normal(0.5, 0.04, 70), rng.normal(1.0, 0.04, 30)])
+    post = pre.copy()
+    x = np.zeros((n, len(base_cols)), dtype=np.float32)
+    x[:, idx["rr_pre"]] = pre
+    x[:, idx["rr_post"]] = post
+    x[:, idx["rr_local_mean"]] = pre
+    x[:, idx["rr_global_mean"]] = pre
+    x[:, idx["rr_ratio"]] = pre / post
+    x[:, idx["rr_pre_norm_local"]] = 1.0
+    x[:, idx["rr_post_norm_local"]] = 1.0
+    x[:, idx["rr_pre_norm_global"]] = 1.0
+    x[:, idx["rr_local_std"]] = rng.uniform(0.02, 0.08, n)
+    x[:, idx["rr_rmssd"]] = rng.uniform(0.02, 0.08, n)
+
+    out, out_cols = compute_record_q80_rr_features(x, base_cols)
+    assert out.shape == (n, len(base_cols))
+    assert out_cols == [f"{c}_q80" for c in base_cols]
+    assert out.dtype == np.float32
+    assert np.isfinite(out).all()
+    # Short beats remain strongly negative against Q80 slow anchor.
+    assert np.median(out[:70, idx["rr_pre"]]) < -1.5
+
+    # Exact multiplicative scale invariance on duration and variance RR features.
+    x_scaled = x.copy()
+    for col in ("rr_pre", "rr_post", "rr_local_mean", "rr_global_mean", "rr_local_std", "rr_rmssd"):
+        x_scaled[:, idx[col]] *= 1.5
+    out_scaled, _ = compute_record_q80_rr_features(x_scaled, base_cols)
+    assert np.allclose(out, out_scaled, atol=1e-5)
+
+    single, _ = compute_record_q80_rr_features(x[:1], base_cols)
+    assert single.shape == (1, len(base_cols))
+    assert np.isfinite(single).all()
+
+    beats_a, _ = _synthetic_beats(length=60)
+    beats_b, _ = _synthetic_beats(length=60)
+    waveforms = np.concatenate([beats_a, beats_b], axis=0)
+    morph_cols = ["m0", "m1", "m2"]
+    full_cols = morph_cols + list(RR_BASE_COLS)
+    x_full = rng.normal(loc=0.5, scale=0.3, size=(len(waveforms), len(full_cols))).astype(
+        np.float32
+    )
+    x_full[:, 3] = rng.uniform(0.4, 1.2, size=len(waveforms)).astype(np.float32)
+    x_full[:, 4] = rng.uniform(0.4, 1.2, size=len(waveforms)).astype(np.float32)
+    records = np.array(["101"] * len(beats_a) + ["201"] * len(beats_b), dtype=str)
+
+    x_q80, cols_q80 = build_patient_feature_matrix(
+        x_full, waveforms, records, full_cols, feature_mode="patient_rel_q80"
+    )
+    assert x_q80.shape == (len(waveforms), len(morph_cols) + len(TEMPLATE_FEATURE_NAMES) + 10)
+    assert cols_q80 == (
+        [f"{c}_rel" for c in morph_cols]
+        + list(TEMPLATE_FEATURE_NAMES)
+        + [f"{c}_q80" for c in RR_BASE_COLS]
+    )
+    assert np.isfinite(x_q80).all()
+
+    x_mod = x_full.copy()
+    w_mod = waveforms.copy()
+    x_mod[records == "201"] += 40.0
+    w_mod[records == "201"] *= -3.0
+    x_q80_mod, _ = build_patient_feature_matrix(
+        x_mod, w_mod, records, full_cols, feature_mode="patient_rel_q80"
+    )
+    assert np.array_equal(x_q80[records == "101"], x_q80_mod[records == "101"])
