@@ -8,6 +8,7 @@ import pytest
 
 from src.data.cv import build_record_window_indices, iter_wave_sequence_folds
 from src.data.splitter import DS1_RECORDS, DS2_RECORDS
+from src.models.engine import load_checkpoint
 from src.training.cv_wave_seq import run_wave_sequence_cv
 
 
@@ -169,3 +170,58 @@ def test_run_wave_sequence_cv_cwt_wave_mode(tmp_path):
     oof = np.load(out_dir / "oof_predictions.npz", allow_pickle=False)
     assert oof["logits"].shape == (ds1_total, 3)
     assert np.isfinite(oof["logits"]).all()
+
+
+def test_run_wave_sequence_cv_save_folds(tmp_path):
+    csv_path = tmp_path / "wave_save_folds.csv"
+    _write_synthetic_wave_csv(csv_path, n_base=4, sig_len=32)
+    out_dir = tmp_path / "cv_wave_saved"
+
+    with pytest.raises(ValueError, match="save_dir"):
+        run_wave_sequence_cv(
+            "bilstm",
+            interim_path=csv_path,
+            save_folds=True,
+            save_dir=None,
+            device="cpu",
+            verbose=False,
+        )
+
+    run_wave_sequence_cv(
+        "bilstm",
+        interim_path=csv_path,
+        feature_mode="patient_rel",
+        wave_mode="raw",
+        window=5,
+        n_splits=3,
+        params={
+            "wave_dim": 16,
+            "tab_dim": 16,
+            "temporal_blocks": 2,
+            "num_heads": 4,
+            "ff_dim": 64,
+            "head_units": 16,
+            "epochs": 1,
+            "batch_size": 8,
+            "val_batch_size": 16,
+            "train_stride": 2,
+            "patience": 1,
+            "use_amp": False,
+        },
+        seed=9,
+        device="cpu",
+        save_dir=out_dir,
+        save_folds=True,
+        verbose=False,
+    )
+
+    for k in range(3):
+        ckpt = load_checkpoint(out_dir / "folds" / f"fold_{k}.pt", device="cpu")
+        extra = ckpt["extra"]
+        assert ckpt["model_type"] == "wave_seq"
+        assert extra["wave_mode"] == "raw"
+        assert extra["feature_mode"] == "patient_rel"
+        assert extra["window"] == 5
+        assert len(extra["feature_cols"]) == 19
+        assert len(extra["scaler_mean"]) == 19
+        assert len(extra["scaler_scale"]) == 19

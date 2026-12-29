@@ -92,6 +92,7 @@ def test_iter_sequence_folds_fits_scaler_on_train_only():
 
     found_outlier_fold = False
     for fold in iter_sequence_folds(X_raw, y, records, window=3, n_splits=4):
+        assert fold.scaler is not None
         assert set(fold.train_records) & set(fold.val_records) == set()
         if fold.val_records == ["109"]:
             found_outlier_fold = True

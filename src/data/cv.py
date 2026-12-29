@@ -32,6 +32,7 @@ class SequenceFold:
     y_val_center: np.ndarray
     y_val_seq: np.ndarray
     val_beat_records: np.ndarray
+    scaler: StandardScaler | None = None
 
 
 def load_ds1_features(
@@ -47,7 +48,8 @@ def load_ds1_features(
     df["record"] = df["record"].astype(str)
     df = df[df["record"].isin(DS1_RECORDS)].reset_index(drop=True)
 
-    feature_cols = [c for c in df.columns if c not in ("class", "record")]
+    excluded = {"class", "record", "beat_center"}
+    feature_cols = [c for c in df.columns if c not in excluded and not c.startswith("sample_")]
     X_raw = df[feature_cols].to_numpy(dtype=np.float32)
     y = df["class"].to_numpy(dtype=np.int64)
     records = df["record"].to_numpy(dtype=str)
@@ -230,6 +232,7 @@ def iter_sequence_folds(
             y_val_center=y_va_c,
             y_val_seq=y_va_s,
             val_beat_records=va_beat_recs,
+            scaler=scaler,
         )
 
 
@@ -247,6 +250,7 @@ class WaveSequenceFold:
     y_val: np.ndarray
     val_window_idxs: np.ndarray
     val_beat_records: np.ndarray
+    scaler: StandardScaler | None = None
 
 
 def build_record_window_indices(records: np.ndarray, window: int) -> np.ndarray:
@@ -347,4 +351,5 @@ def iter_wave_sequence_folds(
             y_val=y_arr[va_idx],
             val_window_idxs=va_win_idxs,
             val_beat_records=va_recs,
+            scaler=scaler,
         )

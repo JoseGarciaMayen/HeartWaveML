@@ -15,6 +15,7 @@ from src.models.engine import (
     fit,
     predict_logits,
     resolve_device,
+    save_checkpoint,
     seed_everything,
 )
 from src.models.factory import build_model
@@ -66,9 +67,12 @@ def run_wave_sequence_cv(
     seed: int = 42,
     device: str | None = None,
     save_dir: str | Path | None = None,
+    save_folds: bool = False,
     verbose: bool = True,
     fold_verbose: bool = False,
 ) -> dict:
+    if save_folds and save_dir is None:
+        raise ValueError("save_folds=True requires save_dir to be set.")
     if temporal_type not in {"tcn", "transformer", "bilstm"}:
         raise ValueError(
             f"Unknown temporal_type '{temporal_type}'. Expected one of: tcn, transformer, bilstm."
@@ -105,7 +109,7 @@ def run_wave_sequence_cv(
         torch.backends.cudnn.benchmark = True
     center_idx = window // 2
 
-    X_wave, X_tab, y, records, _ = load_ds1_wave_dataset(
+    X_wave, X_tab, y, records, feature_cols = load_ds1_wave_dataset(
         interim_path, feature_mode=feature_mode, wave_mode=wave_mode
     )
     n_tab = int(X_tab.shape[1])
@@ -201,6 +205,28 @@ def run_wave_sequence_cv(
             model_config=model_config,
             verbose=fold_verbose,
         )
+
+        if save_folds and save_dir is not None:
+            assert fold.scaler is not None
+            save_checkpoint(
+                Path(save_dir) / "folds" / f"fold_{fold.fold}.pt",
+                model,
+                model_type="wave_seq",
+                config=model_config,
+                best_f1_macro=result.best_f1_macro,
+                epoch=result.best_epoch,
+                extra={
+                    "fold": int(fold.fold),
+                    "train_records": list(fold.train_records),
+                    "val_records": list(fold.val_records),
+                    "feature_mode": str(feature_mode),
+                    "wave_mode": str(wave_mode),
+                    "feature_cols": list(feature_cols),
+                    "window": int(window),
+                    "scaler_mean": fold.scaler.mean_.astype(float).tolist(),
+                    "scaler_scale": fold.scaler.scale_.astype(float).tolist(),
+                },
+            )
 
         val_logits, val_y = predict_logits(
             model,
@@ -325,6 +351,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default=None)
     parser.add_argument("--save-dir", default=None)
+    parser.add_argument("--save-folds", action="store_true")
     parser.add_argument("--fold-verbose", action="store_true")
     parser.add_argument("--quiet", action="store_true")
     return parser.parse_args(argv)
@@ -368,6 +395,7 @@ def main(argv: list[str] | None = None) -> dict:
         seed=args.seed,
         device=args.device,
         save_dir=args.save_dir,
+        save_folds=args.save_folds,
         verbose=not args.quiet,
         fold_verbose=args.fold_verbose,
     )

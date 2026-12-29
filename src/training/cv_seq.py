@@ -7,13 +7,14 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from src.data.cv import iter_sequence_folds, load_ds1_dataset
+from src.data.cv import VALID_FEATURE_MODES, iter_sequence_folds, load_ds1_dataset
 from src.models.datasets import EcgWindowDataset, make_dataloader
 from src.models.engine import (
     compute_metrics,
     fit,
     predict_logits,
     resolve_device,
+    save_checkpoint,
     seed_everything,
 )
 from src.models.losses import build_sequence_loss
@@ -117,9 +118,12 @@ def run_sequence_cv(
     seed: int = 42,
     device: str | None = None,
     save_dir: str | Path | None = None,
+    save_folds: bool = False,
     verbose: bool = True,
     fold_verbose: bool = False,
 ) -> dict:
+    if save_folds and save_dir is None:
+        raise ValueError("save_folds=True requires save_dir to be set.")
     if model_type not in DEFAULT_CONFIGS:
         expected = ", ".join(sorted(DEFAULT_CONFIGS))
         raise ValueError(f"Unknown model_type '{model_type}'. Expected one of: {expected}.")
@@ -145,7 +149,7 @@ def run_sequence_cv(
     pin_memory = target_device.type == "cuda"
     center_idx = window // 2
 
-    X_raw, y, records, _ = load_ds1_dataset(interim_path, feature_mode=feature_mode)
+    X_raw, y, records, feature_cols = load_ds1_dataset(interim_path, feature_mode=feature_mode)
 
     fold_results: list[dict] = []
     oof_logits_list: list[np.ndarray] = []
@@ -218,6 +222,27 @@ def run_sequence_cv(
             model_config=model_config,
             verbose=fold_verbose,
         )
+
+        if save_folds and save_dir is not None:
+            assert fold.scaler is not None
+            save_checkpoint(
+                Path(save_dir) / "folds" / f"fold_{fold.fold}.pt",
+                model,
+                model_type=model_type,
+                config=model_config,
+                best_f1_macro=result.best_f1_macro,
+                epoch=result.best_epoch,
+                extra={
+                    "fold": int(fold.fold),
+                    "train_records": list(fold.train_records),
+                    "val_records": list(fold.val_records),
+                    "feature_mode": str(feature_mode),
+                    "feature_cols": list(feature_cols),
+                    "window": int(window),
+                    "scaler_mean": fold.scaler.mean_.astype(float).tolist(),
+                    "scaler_scale": fold.scaler.scale_.astype(float).tolist(),
+                },
+            )
 
         val_logits, val_y = predict_logits(model, val_loader, target_device, center_idx=center_idx)
         metrics = compute_metrics(val_y, np.argmax(val_logits, axis=1))
@@ -306,7 +331,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--model", required=True, choices=["tcn", "transformer", "seq2seq"])
     parser.add_argument("--interim-path", default=None)
-    parser.add_argument("--feature-mode", choices=["base", "patient_rel", "hybrid"], default="base")
+    parser.add_argument(
+        "--feature-mode",
+        choices=list(VALID_FEATURE_MODES),
+        default="base",
+    )
     parser.add_argument("--window", type=int, default=45)
     parser.add_argument("--n-splits", type=int, default=5)
     parser.add_argument("--epochs", type=int, default=None)
@@ -326,6 +355,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default=None)
     parser.add_argument("--save-dir", default=None)
+    parser.add_argument("--save-folds", action="store_true")
     parser.add_argument("--fold-verbose", action="store_true")
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--filters", type=int, default=None)
@@ -378,6 +408,7 @@ def main(argv: list[str] | None = None) -> dict:
         seed=args.seed,
         device=args.device,
         save_dir=args.save_dir,
+        save_folds=args.save_folds,
         verbose=not args.quiet,
         fold_verbose=args.fold_verbose,
     )

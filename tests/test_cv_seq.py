@@ -4,8 +4,10 @@ import json
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from src.data.splitter import DS1_RECORDS, DS2_RECORDS
+from src.models.engine import load_checkpoint
 from src.training.cv_seq import METRIC_KEYS, run_sequence_cv
 
 
@@ -177,3 +179,54 @@ def test_run_sequence_cv_patient_rel_feature_mode(tmp_path):
     assert loaded["feature_mode"] == "patient_rel"
     assert loaded["n_features"] == n_base + 15
     assert summary["n_oof"] == 6 * 18
+
+
+def test_run_sequence_cv_save_folds(tmp_path):
+    csv_path = tmp_path / "interim.csv"
+    _write_synthetic_interim_csv(csv_path)
+    out_dir = tmp_path / "cv_saved_folds"
+
+    with pytest.raises(ValueError, match="save_dir"):
+        run_sequence_cv(
+            "transformer",
+            interim_path=csv_path,
+            window=5,
+            n_splits=3,
+            save_folds=True,
+            save_dir=None,
+            device="cpu",
+            verbose=False,
+        )
+
+    run_sequence_cv(
+        "transformer",
+        interim_path=csv_path,
+        window=5,
+        n_splits=3,
+        params={
+            "d_model": 16,
+            "num_heads": 2,
+            "ff_dim": 32,
+            "num_blocks": 1,
+            "epochs": 1,
+            "batch_size": 8,
+            "patience": 1,
+            "learning_rate": 1e-3,
+        },
+        seed=7,
+        device="cpu",
+        save_dir=out_dir,
+        save_folds=True,
+        verbose=False,
+    )
+
+    for k in range(3):
+        ckpt = load_checkpoint(out_dir / "folds" / f"fold_{k}.pt", device="cpu")
+        extra = ckpt["extra"]
+        assert ckpt["model_type"] == "transformer"
+        assert extra["fold"] == k
+        assert extra["feature_mode"] == "base"
+        assert extra["window"] == 5
+        assert len(extra["feature_cols"]) == 8
+        assert len(extra["scaler_mean"]) == 8
+        assert len(extra["scaler_scale"]) == 8
