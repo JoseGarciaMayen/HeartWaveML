@@ -11,12 +11,14 @@ from src.models.engine import load_checkpoint, resolve_device
 from src.models.seq2seq import Seq2SeqBiLSTM
 from src.models.tcn import TCN
 from src.models.transformer import ECGTransformer
+from src.models.wave_seq import WaveSeqNet
 
 MODEL_REGISTRY: dict[str, type[nn.Module]] = {
     "tcn": TCN,
     "transformer": ECGTransformer,
     "seq2seq": Seq2SeqBiLSTM,
     "cnn_mlp": CNNMLP,
+    "wave_seq": WaveSeqNet,
 }
 
 
@@ -74,6 +76,15 @@ def predict_array(
                 sig_t = torch.from_numpy(sig_arr[start : start + batch_size]).to(target_device)
                 tab_t = torch.from_numpy(tab_arr[start : start + batch_size]).to(target_device)
                 chunks.append(model(sig_t, tab_t).detach().cpu().numpy())
+        elif model_type == "wave_seq":
+            if not (isinstance(X, (list, tuple)) and len(X) == 2):
+                raise ValueError("wave_seq expects X as a (x_wave, x_tab) tuple.")
+            wave_arr = np.asarray(X[0], dtype=np.float32)
+            tab_arr = np.asarray(X[1], dtype=np.float32)
+            for start in range(0, len(wave_arr), batch_size):
+                wave_t = torch.from_numpy(wave_arr[start : start + batch_size]).to(target_device)
+                tab_t = torch.from_numpy(tab_arr[start : start + batch_size]).to(target_device)
+                chunks.append(model(wave_t, tab_t).detach().cpu().numpy())
         else:
             seq_arr = np.asarray(X, dtype=np.float32)
             for start in range(0, len(seq_arr), batch_size):

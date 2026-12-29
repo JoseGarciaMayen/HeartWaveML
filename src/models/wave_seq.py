@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from src.models.tcn import TCNBlock
+from src.models.transformer import PositionalEncoding
+
+
+class WaveEncoder1D(nn.Module):
+    """Compact 1D-CNN encoder with 3-zone (P/QRS/T) avg+max pooling per beat."""
+
+    def __init__(
+        self,
+        in_channels: int = 2,
+        wave_dim: int = 48,
+        dropout: float = 0.2,
+    ) -> None:
+        super().__init__()
+        self.conv = nn.Sequential(
+            nn.Conv1d(in_channels, 24, kernel_size=7, stride=2, padding=3),
+            nn.BatchNorm1d(24),
+            nn.GELU(),
+            nn.Conv1d(24, 48, kernel_size=5, stride=2, padding=2),
+            nn.BatchNorm1d(48),
+            nn.GELU(),
+            nn.Dropout(dropout * 0.5),
+            nn.Conv1d(48, 64, kernel_size=5, stride=2, padding=2),
+            nn.BatchNorm1d(64),
+            nn.GELU(),
+            nn.Dropout(dropout * 0.5),
+            nn.Conv1d(64, 64, kernel_size=3, stride=2, padding=1),
+            nn.BatchNorm1d(64),
+            nn.GELU(),
+        )
+        self.proj = nn.Sequential(
+            nn.Linear(64 * 6, wave_dim),
+            nn.LayerNorm(wave_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.conv(x)
+        avg3 = F.adaptive_avg_pool1d(h, 3).flatten(1)
+        max3 = F.adaptive_max_pool1d(h, 3).flatten(1)
+        return self.proj(torch.cat([avg3, max3], dim=1))
+
+
+class WaveSeqNet(nn.Module):
+    """Hybrid raw-waveform + patient-relative tabular sequence classifier."""
+
+    def __init__(
+        self,
+        n_tab: int = 61,
+        in_channels: int = 2,
+        wave_dim: int = 48,
+        tab_dim: int = 48,
+        temporal_type: str = "tcn",
+        temporal_blocks: int = 4,
+        kernel_size: int = 3,
+        num_heads: int = 4,
+        ff_dim: int = 192,
+        dropout: float = 0.2,
+        num_classes: int = 3,
+        head_units: int = 48,
+        max_len: int = 512,
+    ) -> None:
+        super().__init__()
+        if temporal_type not in {"tcn", "transformer"}:
+            raise ValueError(
+                f"Unknown temporal_type '{temporal_type}'. Expected one of: tcn, transformer."
+            )
+
+        self.wave_encoder = WaveEncoder1D(
+            in_channels=in_channels, wave_dim=wave_dim, dropout=dropout
+        )
+        self.tab_proj = nn.Sequential(
+            nn.Linear(n_tab, tab_dim),
+            nn.LayerNorm(tab_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+        )
+
+        d_model = wave_dim + tab_dim
+        self.temporal_type = temporal_type
+        if temporal_type == "tcn":
+            blocks = [
+                TCNBlock(d_model, d_model, kernel_size=kernel_size, dilation=2**i, dropout=dropout)
+                for i in range(temporal_blocks)
+            ]
+            self.temporal: nn.Module = nn.Sequential(*blocks)
+        else:
+            if d_model % num_heads != 0:
+                raise ValueError(
+                    f"d_model ({d_model}) must be divisible by num_heads ({num_heads})."
+                )
+            self.pos = PositionalEncoding(d_model, max_len=max_len)
+            enc_layer = nn.TransformerEncoderLayer(
+                d_model=d_model,
+                nhead=num_heads,
+                dim_feedforward=ff_dim,
+                dropout=dropout,
+                activation="gelu",
+                batch_first=True,
+                norm_first=True,
+            )
+            self.temporal = nn.TransformerEncoder(
+                enc_layer,
+                num_layers=temporal_blocks,
+                enable_nested_tensor=False,
+            )
+
+        self.norm = nn.LayerNorm(d_model)
+        self.head = nn.Sequential(
+            nn.Linear(d_model, head_units),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(head_units, num_classes),
+        )
+
+    def forward(self, x_wave: torch.Tensor, x_tab: torch.Tensor) -> torch.Tensor:
+        b, w, c, length = x_wave.shape
+        wave_emb = self.wave_encoder(x_wave.reshape(b * w, c, length)).reshape(b, w, -1)
+        tab_emb = self.tab_proj(x_tab)
+        h = torch.cat([wave_emb, tab_emb], dim=-1)
+        if self.temporal_type == "tcn":
+            h = self.temporal(h.transpose(1, 2)).transpose(1, 2)
+        else:
+            h = self.temporal(self.pos(h))
+        return self.head(self.norm(h))
