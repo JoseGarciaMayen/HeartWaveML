@@ -298,3 +298,97 @@ def test_wave_seq_batch_loader_ref_dropout_and_shift():
     assert np.array_equal(xt_e.numpy(), feats_orig[win_idxs])
     assert np.array_equal(shift_loader.waveforms.numpy(), waves_orig)
     assert np.array_equal(shift_loader.features.numpy(), feats_orig)
+
+
+def test_wave_seq_batch_loader_s_burst_augmentation_isolated_and_exact():
+    rng = np.random.default_rng(55)
+    n_per_rec, win, length = 20, 11, 40
+    n = 2 * n_per_rec
+    # Patient A has positive waveform offset/sign and feature base +0; patient B has +100.
+    waves = rng.normal(scale=0.5, size=(n, 2, length)).astype(np.float32)
+    waves[n_per_rec:, 0, :] += 50.0
+    feats = rng.normal(scale=0.3, size=(n, 2 + 15 + 2)).astype(np.float32)
+    # Stamp patient ID in RR cols [17, 18] to detect any cross-patient mixing.
+    feats[:n_per_rec, 17:19] = 1.0
+    feats[n_per_rec:, 17:19] = 2.0
+    y = np.array(([0] * 10 + [1] * 10) * 2, dtype=np.int64)
+    records = np.array(["101"] * n_per_rec + ["201"] * n_per_rec, dtype=str)
+    win_idxs = np.clip(
+        np.arange(n)[:, None] + np.arange(-(win // 2), win // 2 + 1)[None, :], 0, n - 1
+    )
+    win_idxs[:n_per_rec] = np.clip(win_idxs[:n_per_rec], 0, n_per_rec - 1)
+    win_idxs[n_per_rec:] = np.clip(win_idxs[n_per_rec:], n_per_rec, n - 1)
+
+    morph_idx = [0, 1]
+    tmpl_idx = list(range(2, 17))
+    mean = rng.normal(scale=0.1, size=19).astype(np.float32)
+    scale = rng.uniform(0.5, 2.0, size=19).astype(np.float32)
+    waves_orig = waves.copy()
+    feats_orig = feats.copy()
+
+    loader = WaveSeqBatchLoader(
+        waves,
+        feats,
+        y,
+        win_idxs,
+        batch_size=8,
+        shuffle=True,
+        seed=13,
+        use_seq_targets=True,
+        s_burst_prob=1.0,
+        s_burst_invert_prob=1.0,
+        beat_records=records,
+        morph_rel_indices=morph_idx,
+        tmpl_indices=tmpl_idx,
+        scaler_mean=mean,
+        scaler_scale=scale,
+    )
+    xw, xt, yc, ys = next(iter(loader))
+    for b in range(xw.shape[0]):
+        # Zero cross-patient mixing (RR col 17 must be constant inside every window).
+        rr_vals = xt[b, :, 17].numpy()
+        assert np.all(rr_vals == rr_vals[0]) and rr_vals[0] in (1.0, 2.0)
+        assert int(yc[b].item()) == int(ys[b, win // 2].item())
+        s_frac = float((ys[b] == 1).float().mean().item())
+        assert 0.50 <= s_frac <= 0.90
+
+        s_mask = ys[b] == 1
+        ref_wave = torch.quantile(xw[b, s_mask, 0, :], 0.5, dim=0)
+        exp_diff = torch.clamp(xw[b, :, 0, :] - ref_wave.unsqueeze(0), -10.0, 10.0)
+        assert torch.allclose(xw[b, :, 1, :], exp_diff, atol=1e-5)
+
+        exp_tmpl = compute_record_template_features(
+            xw[b, :, 0, :].numpy(), template=ref_wave.numpy()
+        )
+        exp_tmpl_std = (exp_tmpl - mean[tmpl_idx]) / scale[tmpl_idx]
+        assert np.allclose(xt[b, :, tmpl_idx].numpy(), exp_tmpl_std, atol=1e-4)
+
+        m_raw = xt[b, :, morph_idx].numpy() * scale[morph_idx] + mean[morph_idx]
+        ref_m = np.median(m_raw[s_mask.numpy()], axis=0)
+        assert np.allclose(ref_m, 0.0, atol=1e-5)
+
+    assert np.array_equal(loader.waveforms.numpy(), waves_orig)
+    assert np.array_equal(loader.features.numpy(), feats_orig)
+
+    # Strictly disabled when shuffle=False.
+    eval_loader = WaveSeqBatchLoader(
+        waves,
+        feats,
+        y,
+        win_idxs,
+        batch_size=8,
+        shuffle=False,
+        use_seq_targets=True,
+        s_burst_prob=1.0,
+        s_burst_invert_prob=1.0,
+        beat_records=records,
+        morph_rel_indices=morph_idx,
+        tmpl_indices=tmpl_idx,
+        scaler_mean=mean,
+        scaler_scale=scale,
+    )
+    xw_e, xt_e, yc_e, ys_e = next(iter(eval_loader))
+    assert np.array_equal(xw_e.numpy(), waves_orig[win_idxs[:8]])
+    assert np.array_equal(xt_e.numpy(), feats_orig[win_idxs[:8]])
+    assert np.array_equal(yc_e.numpy(), y[:8])
+    assert np.array_equal(ys_e.numpy(), y[win_idxs[:8]])

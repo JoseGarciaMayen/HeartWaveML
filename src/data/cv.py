@@ -252,6 +252,7 @@ class WaveSequenceFold:
     val_window_idxs: np.ndarray
     val_beat_records: np.ndarray
     scaler: StandardScaler | None = None
+    train_beat_records: np.ndarray | None = None
 
 
 def build_record_window_indices(records: np.ndarray, window: int) -> np.ndarray:
@@ -352,4 +353,5 @@ def iter_wave_sequence_folds(
             val_window_idxs=va_win_idxs,
             val_beat_records=va_recs,
             scaler=scaler,
+            train_beat_records=tr_recs,
         )

@@ -262,6 +262,9 @@ class WaveSeqBatchLoader:
         tmpl_indices: list[int] | None = None,
         scaler_mean: np.ndarray | None = None,
         scaler_scale: np.ndarray | None = None,
+        s_burst_prob: float = 0.0,
+        beat_records: np.ndarray | None = None,
+        s_burst_invert_prob: float = 0.75,
     ) -> None:
         if batch_size < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")
@@ -271,6 +274,8 @@ class WaveSeqBatchLoader:
             raise ValueError("ref_drop_prob and ref_shift_prob must be in [0.0, 1.0].")
         if ref_drop_prob + ref_shift_prob > 1.0:
             raise ValueError("ref_drop_prob + ref_shift_prob must be <= 1.0.")
+        if not (0.0 <= s_burst_prob <= 1.0) or not (0.0 <= s_burst_invert_prob <= 1.0):
+            raise ValueError("s_burst_prob and s_burst_invert_prob must be in [0.0, 1.0].")
 
         dev = torch.device(device)
         self.waveforms = torch.as_tensor(waveforms, dtype=torch.float32, device=dev)
@@ -284,20 +289,44 @@ class WaveSeqBatchLoader:
         self.stride = int(stride)
         self.ref_drop_prob = float(ref_drop_prob)
         self.ref_shift_prob = float(ref_shift_prob)
+        self.s_burst_prob = float(s_burst_prob)
+        self.s_burst_invert_prob = float(s_burst_invert_prob)
         self._generator = torch.Generator().manual_seed(int(seed))
 
         m_idx = list(morph_rel_indices) if morph_rel_indices else []
         t_idx = list(tmpl_indices) if tmpl_indices else []
-        if (self.ref_drop_prob > 0.0 or self.ref_shift_prob > 0.0) and self.waveforms.shape[1] < 2:
+        needs_invert = self.ref_shift_prob > 0.0 or (
+            self.s_burst_prob > 0.0 and self.s_burst_invert_prob > 0.0
+        )
+        if (self.ref_drop_prob > 0.0 or needs_invert) and self.waveforms.shape[1] < 2:
             raise ValueError("Reference augmentation requires waveforms with at least 2 channels.")
-        if self.ref_shift_prob > 0.0 and t_idx and len(t_idx) != 15:
-            raise ValueError(f"Expected 15 tmpl_indices for ref_shift, got {len(t_idx)}.")
-        if self.ref_shift_prob > 0.0 and (m_idx or t_idx):
+        if needs_invert and t_idx and len(t_idx) != 15:
+            raise ValueError(f"Expected 15 tmpl_indices for reference inversion, got {len(t_idx)}.")
+        if needs_invert and (m_idx or t_idx):
             if scaler_mean is None or scaler_scale is None:
                 raise ValueError(
-                    "ref_shift_prob > 0 with morph_rel_indices or tmpl_indices requires "
+                    "Reference inversion with morph_rel_indices or tmpl_indices requires "
                     "scaler_mean and scaler_scale."
                 )
+
+        self._s_pools: list[tuple[torch.Tensor, torch.Tensor]] = []
+        if self.s_burst_prob > 0.0:
+            if beat_records is None or len(beat_records) != len(self.y_center):
+                raise ValueError(
+                    "s_burst_prob > 0 requires beat_records matching the length of y_center."
+                )
+            rec_arr = np.asarray(beat_records, dtype=str)
+            y_np = np.asarray(y_center, dtype=np.int64)
+            for rec in sorted(set(rec_arr.tolist())):
+                s_idx = np.flatnonzero((rec_arr == rec) & (y_np == 1))
+                n_idx = np.flatnonzero((rec_arr == rec) & (y_np == 0))
+                if len(s_idx) >= 5 and len(n_idx) >= 5:
+                    self._s_pools.append(
+                        (
+                            torch.tensor(s_idx, dtype=torch.long, device=dev),
+                            torch.tensor(n_idx, dtype=torch.long, device=dev),
+                        )
+                    )
 
         self._morph_idx = torch.tensor(m_idx, dtype=torch.long, device=dev) if m_idx else None
         self._tmpl_idx = torch.tensor(t_idx, dtype=torch.long, device=dev) if t_idx else None
@@ -322,12 +351,94 @@ class WaveSeqBatchLoader:
             self._t_mean = None
             self._t_scale = None
 
-    def _apply_ref_augmentation(self, xw: torch.Tensor, xt: torch.Tensor) -> None:
+    def _apply_s_burst_augmentation(
+        self,
+        xw: torch.Tensor,
+        xt: torch.Tensor,
+        yc: torch.Tensor,
+        ys: torch.Tensor | None,
+    ) -> torch.Tensor:
+        bsz, win = xw.shape[0], xw.shape[1]
+        burst_mask = torch.rand(bsz, generator=self._generator) < self.s_burst_prob
+        if not bool(burst_mask.any()) or not self._s_pools:
+            return torch.zeros(bsz, dtype=torch.bool)
+
+        for b in burst_mask.nonzero(as_tuple=True)[0].tolist():
+            pool_i = int(
+                torch.randint(0, len(self._s_pools), (1,), generator=self._generator).item()
+            )
+            s_pool, n_pool = self._s_pools[pool_i]
+            frac_s = 0.55 + 0.30 * float(torch.rand(1, generator=self._generator).item())
+            n_s = max(1, min(win - 1, int(round(win * frac_s))))
+            n_n = win - n_s
+
+            s_pick = s_pool[
+                torch.randint(0, len(s_pool), (n_s,), generator=self._generator).to(self.device)
+            ]
+            n_pick = n_pool[
+                torch.randint(0, len(n_pool), (n_n,), generator=self._generator).to(self.device)
+            ]
+            if float(torch.rand(1, generator=self._generator).item()) < 0.5:
+                cat = torch.cat([s_pick, n_pick], dim=0)
+                perm = torch.randperm(win, generator=self._generator).to(self.device)
+                chosen = cat[perm]
+            else:
+                chosen = torch.empty(win, dtype=torch.long, device=self.device)
+                is_n = torch.zeros(win, dtype=torch.bool, device=self.device)
+                n_pos = (torch.arange(n_n, device=self.device) * win) // n_n
+                is_n[n_pos] = True
+                chosen[is_n] = n_pick
+                chosen[~is_n] = s_pick
+
+            w_chosen = self.waveforms[chosen]
+            t_chosen = self.features[chosen]
+            y_chosen = self.y_center[chosen]
+
+            if (
+                self.s_burst_invert_prob > 0.0
+                and float(torch.rand(1, generator=self._generator).item())
+                < self.s_burst_invert_prob
+            ):
+                s_mask = y_chosen == 1
+                ref_wave = torch.quantile(w_chosen[s_mask, 0, :], 0.5, dim=0)
+                w_chosen[:, 1, :] = torch.clamp(
+                    w_chosen[:, 0, :] - ref_wave.unsqueeze(0), -10.0, 10.0
+                )
+                if self._morph_idx is not None:
+                    assert self._m_mean is not None and self._m_scale is not None
+                    xt_m_raw = t_chosen[:, self._morph_idx] * self._m_scale + self._m_mean
+                    ref_m = torch.quantile(xt_m_raw[s_mask], 0.5, dim=0)
+                    new_m_raw = torch.clamp(xt_m_raw - ref_m.unsqueeze(0), -10.0, 10.0)
+                    t_chosen[:, self._morph_idx] = (new_m_raw - self._m_mean) / self._m_scale
+                if self._tmpl_idx is not None:
+                    assert self._t_mean is not None and self._t_scale is not None
+                    new_t_raw = compute_template_features_torch(
+                        w_chosen[:, 0, :].unsqueeze(0), ref_wave.unsqueeze(0)
+                    ).squeeze(0)
+                    t_chosen[:, self._tmpl_idx] = (new_t_raw - self._t_mean) / self._t_scale
+
+            xw[b] = w_chosen
+            xt[b] = t_chosen
+            yc[b] = y_chosen[win // 2]
+            if ys is not None:
+                ys[b] = y_chosen
+
+        return burst_mask
+
+    def _apply_ref_augmentation(
+        self,
+        xw: torch.Tensor,
+        xt: torch.Tensor,
+        *,
+        skip_mask: torch.Tensor | None = None,
+    ) -> None:
         bsz, win = xw.shape[0], xw.shape[1]
         u = torch.rand(bsz, generator=self._generator)
 
         if self.ref_drop_prob > 0.0:
             drop_mask = u < self.ref_drop_prob
+            if skip_mask is not None:
+                drop_mask = drop_mask & ~skip_mask
             if bool(drop_mask.any()):
                 drop_idx = drop_mask.nonzero(as_tuple=True)[0].to(self.device)
                 xw[drop_idx, :, 1, :] = 0.0
@@ -336,6 +447,8 @@ class WaveSeqBatchLoader:
 
         if self.ref_shift_prob > 0.0:
             shift_mask = (u >= self.ref_drop_prob) & (u < self.ref_drop_prob + self.ref_shift_prob)
+            if skip_mask is not None:
+                shift_mask = shift_mask & ~skip_mask
             if bool(shift_mask.any()):
                 shift_idx = shift_mask.nonzero(as_tuple=True)[0].to(self.device)
                 k_count = int(shift_idx.numel())
@@ -398,6 +511,7 @@ class WaveSeqBatchLoader:
         else:
             order = base_idx.to(self.device)
 
+        use_burst_aug = self.shuffle and self.s_burst_prob > 0.0 and len(self._s_pools) > 0
         use_ref_aug = self.shuffle and (self.ref_drop_prob > 0.0 or self.ref_shift_prob > 0.0)
         for start in range(0, len(order), self.batch_size):
             b_idx = order[start : start + self.batch_size]
@@ -405,10 +519,12 @@ class WaveSeqBatchLoader:
             xw = self.waveforms[w_idx]
             xt = self.features[w_idx]
             yc = self.y_center[b_idx]
+            ys = self.y_center[w_idx] if self.use_seq_targets else None
+            burst_mask = self._apply_s_burst_augmentation(xw, xt, yc, ys) if use_burst_aug else None
             if use_ref_aug:
-                self._apply_ref_augmentation(xw, xt)
-            if self.use_seq_targets:
-                yield xw, xt, yc, self.y_center[w_idx]
+                self._apply_ref_augmentation(xw, xt, skip_mask=burst_mask)
+            if ys is not None:
+                yield xw, xt, yc, ys
             else:
                 yield xw, xt, yc
 

@@ -58,6 +58,7 @@ DEFAULT_WAVE_SEQ_CONFIG: dict[str, int | float | str | bool] = {
     "use_amp": True,
     "ref_drop_prob": 0.0,
     "ref_shift_prob": 0.0,
+    "s_burst_prob": 0.0,
 }
 
 
@@ -110,7 +111,8 @@ def run_wave_sequence_cv(
 
     ref_drop_prob = float(cfg["ref_drop_prob"])
     ref_shift_prob = float(cfg["ref_shift_prob"])
-    use_ref_aug = ref_drop_prob > 0.0 or ref_shift_prob > 0.0
+    s_burst_prob = float(cfg["s_burst_prob"])
+    use_ref_or_burst = ref_drop_prob > 0.0 or ref_shift_prob > 0.0 or s_burst_prob > 0.0
 
     use_seq_targets = loss_scope == "seq"
     use_amp = bool(cfg["use_amp"])
@@ -157,10 +159,12 @@ def run_wave_sequence_cv(
             stride=int(cfg["train_stride"]),
             ref_drop_prob=ref_drop_prob,
             ref_shift_prob=ref_shift_prob,
-            morph_rel_indices=morph_rel_indices if use_ref_aug else None,
-            tmpl_indices=tmpl_indices if use_ref_aug else None,
-            scaler_mean=fold.scaler.mean_ if use_ref_aug else None,
-            scaler_scale=fold.scaler.scale_ if use_ref_aug else None,
+            morph_rel_indices=morph_rel_indices if use_ref_or_burst else None,
+            tmpl_indices=tmpl_indices if use_ref_or_burst else None,
+            scaler_mean=fold.scaler.mean_ if use_ref_or_burst else None,
+            scaler_scale=fold.scaler.scale_ if use_ref_or_burst else None,
+            s_burst_prob=s_burst_prob,
+            beat_records=fold.train_beat_records if s_burst_prob > 0.0 else None,
         )
         val_loader = WaveSeqBatchLoader(
             fold.X_val_wave,
@@ -376,6 +380,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tab-dim", type=int, default=None)
     parser.add_argument("--ref-drop-prob", type=float, default=None)
     parser.add_argument("--ref-shift-prob", type=float, default=None)
+    parser.add_argument("--s-burst-prob", type=float, default=None)
     parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default=None)
@@ -410,6 +415,7 @@ def main(argv: list[str] | None = None) -> dict:
         "tab_dim": args.tab_dim,
         "ref_drop_prob": args.ref_drop_prob,
         "ref_shift_prob": args.ref_shift_prob,
+        "s_burst_prob": args.s_burst_prob,
     }
     params = {k: v for k, v in overrides.items() if v is not None}
     if args.no_amp:
