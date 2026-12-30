@@ -9,6 +9,39 @@ data:
 sequences:
   window: 45  # context window for the sequence models: K beats before + current + K beats after (K = window//2)
 
+wave_seq:
+  model_dir: "src/saved_models/wave_seq_transformer"
+  temporal_type: "transformer"
+  feature_mode: "patient_rel_q80_clean"
+  wave_mode: "raw"
+  window: 45
+  n_splits: 5
+  seed: 42
+  wave_dim: 48
+  tab_dim: 48
+  temporal_blocks: 2
+  num_heads: 4
+  ff_dim: 192
+  head_units: 48
+  dropout: 0.2
+  learning_rate: 0.001
+  weight_decay: 0.01
+  optimizer: "adamw"
+  scheduler: "cosine"
+  epochs: 35
+  patience: 10
+  batch_size: 64
+  train_stride: 4
+  grad_clip: 1.0
+  use_amp: true
+  loss: "ce"
+  loss_scope: "seq"
+  weight_power: 0.5
+  label_smoothing: 0.0
+  ref_drop_prob: 0.1
+  ref_shift_prob: 0.05
+  s_burst_prob: 0.15
+
 hardware:
   intra_op_threads: null  # null = auto (os.cpu_count()). CPU compute thread pool.
   inter_op_threads: 1     # parallel independent ops; keep low, intra_op already saturates cores.

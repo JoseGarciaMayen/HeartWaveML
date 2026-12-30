@@ -15,6 +15,7 @@ with open(_cfg_path) as f:
 DATA = _cfg["data"]
 TUNING = _cfg["tuning"]
 SEQUENCES = _cfg.get("sequences", {})
+WAVE_SEQ = _cfg.get("wave_seq", {})
 HARDWARE = _cfg.get("hardware", {})
 XGB_DEVICE = os.getenv(
     "HEARTWAVEML_XGB_DEVICE",

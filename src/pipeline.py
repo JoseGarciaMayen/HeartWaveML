@@ -1,6 +1,34 @@
 import argparse
 import importlib
 
+
+def _train_wave_seq_transformer():
+    from src.config import WAVE_SEQ
+    from src.training.cv_wave_seq import run_wave_sequence_cv
+
+    meta_keys = {
+        "model_dir",
+        "temporal_type",
+        "feature_mode",
+        "wave_mode",
+        "window",
+        "n_splits",
+        "seed",
+    }
+    params = {k: v for k, v in WAVE_SEQ.items() if k not in meta_keys}
+    run_wave_sequence_cv(
+        temporal_type=str(WAVE_SEQ.get("temporal_type", "transformer")),
+        feature_mode=str(WAVE_SEQ.get("feature_mode", "patient_rel_q80_clean")),
+        wave_mode=str(WAVE_SEQ.get("wave_mode", "raw")),
+        window=int(WAVE_SEQ.get("window", 45)),
+        n_splits=int(WAVE_SEQ.get("n_splits", 5)),
+        seed=int(WAVE_SEQ.get("seed", 42)),
+        params=params,
+        save_dir=str(WAVE_SEQ.get("model_dir", "src/saved_models/wave_seq_transformer")),
+        save_folds=True,
+    )
+
+
 MODELS = {
     "cnn_mlp": {
         "train_fn": lambda: importlib.import_module("src.training.train_cnn_mlp").train_cnn_mlp(),
@@ -14,6 +42,9 @@ MODELS = {
         "train_fn": lambda: importlib.import_module("src.training.train_seq").train_sequence_model(
             "transformer"
         ),
+    },
+    "wave_seq_transformer": {
+        "train_fn": _train_wave_seq_transformer,
     },
     "tcn": {
         "train_fn": lambda: importlib.import_module("src.training.train_seq").train_sequence_model(
