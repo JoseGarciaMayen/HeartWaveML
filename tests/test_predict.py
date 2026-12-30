@@ -2,7 +2,10 @@ import numpy as np
 import pytest
 
 import src.predict as predict_module
+from src.models.engine import save_checkpoint
+from src.models.factory import build_model
 from src.predict import CENTER_IDX, predict_record
+from src.preprocessing import preprocess_wave_record
 
 MODEL = "src/saved_models/modelTransformer.pt"
 
@@ -15,6 +18,50 @@ def _clear_model_cache():
 
 def _dummy_beats(n=50):
     return [{"signal": [0.0] * 187, "r_peak_sample": i * 300} for i in range(n)]
+
+
+def _synthetic_beats(n=20, seed=0):
+    rng = np.random.default_rng(seed)
+    return [
+        {"signal": rng.normal(0.0, 0.3, 187).tolist(), "r_peak_sample": i * 300} for i in range(n)
+    ]
+
+
+def _save_tiny_wave_seq(path, feat_cols, *, window=15, fold=0):
+    cfg = {
+        "n_tab": len(feat_cols),
+        "in_channels": 2,
+        "wave_dim": 16,
+        "tab_dim": 16,
+        "temporal_type": "transformer",
+        "temporal_blocks": 1,
+        "kernel_size": 3,
+        "num_heads": 4,
+        "ff_dim": 32,
+        "dropout": 0.1,
+        "num_classes": 3,
+        "head_units": 16,
+        "max_len": 128,
+    }
+    model = build_model("wave_seq", cfg)
+    extra = {
+        "fold": fold,
+        "feature_mode": "patient_rel_q80_clean",
+        "wave_mode": "raw",
+        "window": window,
+        "feature_cols": list(feat_cols),
+        "scaler_mean": [0.0] * len(feat_cols),
+        "scaler_scale": [1.0] * len(feat_cols),
+    }
+    save_checkpoint(
+        path,
+        model,
+        model_type="wave_seq",
+        config=cfg,
+        best_f1_macro=0.5,
+        epoch=1,
+        extra=extra,
+    )
 
 
 def test_predict_record_returns_one_label_per_beat(monkeypatch):
@@ -46,3 +93,54 @@ def test_predict_record_returns_one_label_per_beat(monkeypatch):
 def test_predict_record_rejects_empty_beats():
     with pytest.raises(ValueError):
         predict_record([], model=MODEL)
+
+
+def test_preprocess_wave_record_normal_single_and_zero():
+    beats = _synthetic_beats(n=20)
+    x_wave, x_tab, cols = preprocess_wave_record(beats)
+    assert x_wave.shape == (20, 2, 187)
+    assert x_tab.shape == (20, 61)
+    assert len(cols) == 61
+    assert np.isfinite(x_wave).all()
+    assert np.isfinite(x_tab).all()
+
+    w_one, t_one, cols_one = preprocess_wave_record(_synthetic_beats(n=1))
+    assert w_one.shape == (1, 2, 187)
+    assert t_one.shape == (1, 61)
+    assert cols_one == cols
+    assert np.isfinite(w_one).all()
+    assert np.isfinite(t_one).all()
+
+    w_zero, t_zero, cols_zero = preprocess_wave_record(_dummy_beats(n=10))
+    assert w_zero.shape == (10, 2, 187)
+    assert t_zero.shape == (10, 61)
+    assert cols_zero == cols
+    assert np.isfinite(w_zero).all()
+    assert np.isfinite(t_zero).all()
+
+
+def test_predict_record_wave_seq_ensemble_and_single(tmp_path):
+    beats = _synthetic_beats(n=20)
+    _, _, feat_cols = preprocess_wave_record(beats)
+
+    ens_dir = tmp_path / "wave_seq_transformer"
+    folds_dir = ens_dir / "folds"
+    _save_tiny_wave_seq(folds_dir / "fold_0.pt", feat_cols, window=15, fold=0)
+    _save_tiny_wave_seq(folds_dir / "fold_1.pt", feat_cols, window=15, fold=1)
+
+    ens_labels = predict_record(beats, model=str(ens_dir))
+    assert len(ens_labels) == 20
+    assert all(isinstance(label, int) for label in ens_labels)
+    assert all(label in {0, 1, 2} for label in ens_labels)
+
+    single_labels = predict_record(beats, model=str(folds_dir / "fold_0.pt"))
+    assert len(single_labels) == 20
+    assert all(isinstance(label, int) for label in single_labels)
+    assert all(label in {0, 1, 2} for label in single_labels)
+
+
+def test_predict_record_missing_folds_raises(tmp_path):
+    empty_dir = tmp_path / "missing_bundle"
+    empty_dir.mkdir()
+    with pytest.raises(FileNotFoundError):
+        predict_record(_synthetic_beats(n=5), model=str(empty_dir))

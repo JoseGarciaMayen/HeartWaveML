@@ -27,7 +27,9 @@ def test_health_ok():
 def test_info_endpoint():
     resp = client.get("/")
     assert resp.status_code == 200
-    assert resp.json()["api_name"] == "HeartWaveML API"
+    body = resp.json()
+    assert body["api_name"] == "HeartWaveML API"
+    assert "WaveSeq-Transformer" in body["model_info"]["model_type"]
 
 
 def test_predict_valid_recording(mock_predict):

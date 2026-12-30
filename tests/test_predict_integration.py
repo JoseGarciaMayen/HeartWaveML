@@ -7,6 +7,7 @@ from src.config import SEQUENCES
 
 MODEL = "src/saved_models/modelTransformer.pt"
 SCALER = "src/saved_models/scaler_seq.joblib"
+WAVE_SEQ_DIR = "src/saved_models/wave_seq_transformer"
 WINDOW = SEQUENCES.get("window", 45)
 
 pytestmark = pytest.mark.integration
@@ -14,6 +15,10 @@ pytestmark = pytest.mark.integration
 models_present = all(os.path.exists(p) for p in (MODEL, SCALER))
 needs_models = pytest.mark.skipif(
     not models_present, reason="model files not pulled (run `dvc pull`)"
+)
+wave_seq_present = os.path.exists(os.path.join(WAVE_SEQ_DIR, "folds", "fold_0.pt"))
+needs_wave_seq = pytest.mark.skipif(
+    not wave_seq_present, reason="wave_seq_transformer folds not pulled (run `dvc pull`)"
 )
 
 
@@ -29,6 +34,16 @@ def test_predict_record_returns_valid_labels():
     from src.predict import predict_record
 
     labels = predict_record(_synthetic_recording(), model=MODEL)
+    assert len(labels) == 3 * WINDOW
+    assert all(isinstance(label, int) for label in labels)
+    assert all(label in {0, 1, 2} for label in labels)
+
+
+@needs_wave_seq
+def test_predict_record_default_wave_seq_returns_valid_labels():
+    from src.predict import predict_record
+
+    labels = predict_record(_synthetic_recording())
     assert len(labels) == 3 * WINDOW
     assert all(isinstance(label, int) for label in labels)
     assert all(label in {0, 1, 2} for label in labels)

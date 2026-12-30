@@ -116,8 +116,8 @@ def api_info():
     endpoints = ["/", "/predict", "/health", "/metrics", "/docs", "/redoc"]
 
     model_info = {
-        "model_type": "Transformer",
-        "input_shape": f"(n_beats, {WINDOW}, 46) sliding windows over a full ECG recording",
+        "model_type": "WaveSeq-Transformer (5-fold ensemble)",
+        "input_shape": f"(n_beats, {WINDOW}, 2x187 wave + 61 patient-relative tabular)",
         "output": "Classification of every beat in the recording",
         "available": PREDICT_AVAILABLE,
     }
