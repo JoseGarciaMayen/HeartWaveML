@@ -68,7 +68,7 @@ that can orchestrate multi-step jobs (tune → train → evaluate) on a queue
 that any number of machines can service. It also can be activated and remotely viewed through their app.
 This made possible multi-machine remote tuning easier (see below).
 
-## 7. Scaling tuning across machines
+## 6. Scaling tuning across machines
 
 Once the pipeline was reliable on one machine, the natural next step was
 running hyperparameter tuning for different models on different machines
@@ -99,12 +99,61 @@ worth remembering for next time:
 See [`README.md`](../README.md#distributed-tuning-with-clearml) for the
 concrete, reproducible steps to set this up.
 
-## 8. Where things stand
+## 7. PyTorch migration and 5-fold patient-wise CV
 
-The best model today is the Transformer at f1_macro 0.753, still short of
-the project's 0.80 target. The recurring bottleneck across every
-architecture tried so far is the S class, which is diagnosed by rhythm
-(RR intervals) more than by beat shape - every model that improved on S
-did so by giving the network more temporal context (bigger windows,
-attention across the window), not by improving raw feature quality. That
-pattern is the best lead for what to try next.
+The neural stack (`TCN`, `ECGTransformer`, `Seq2SeqBiLSTM`, `CNNMLP`,
+datasets, losses, engine, factory, evaluation, and inference) was migrated
+from TensorFlow/Keras to idiomatic PyTorch (`.pt` checkpoints with
+`weights_only=True`). In parallel, evaluation moved from a single fixed
+validation subset inside DS1 to balanced 5-fold patient-wise GroupKFold CV
+(`make_patient_folds` in `src/data/cv.py`), assigning full records to folds
+while minimizing class imbalance across `S`, `V`, and total beat counts.
+
+## 8. WaveSeqNet and patient-relative features
+
+Rather than feeding only 46 engineered tabular features into a small
+post-norm Transformer, `WaveSeqNet` (`src/models/wave_seq.py`) combines two
+per-beat inputs inside a `W=45` window:
+
+- A 2-channel patient-normalized waveform `(W, 2, 187)` (beat signal plus
+  difference against the recording's median template), encoded by
+  `WaveEncoder1D` with 3-zone (P/QRS/T) avg+max pooling into 48 dims.
+- 61 tabular features combining patient-relative morphological features,
+  matched-filter template similarity features, and RR timing descriptors
+  projected into 48 dims.
+
+The fused 96-dim representation flows into a 2-block pre-norm Transformer
+(`num_heads=4`, `ff_dim=192`, GELU). Decoupling `encode_beats` and
+`forward_temporal` keeps sliding-window evaluation and API inference fast.
+
+## 9. DS1 stress validation and robustness hardening
+
+Because DS1 contains relatively few `S` beats (`944` across `51,002` beats),
+standard patient-wise CV alone can reward models that rely too heavily on
+uncontaminated recording-level reference statistics (`patient_rel` scored
+`0.835` on normal DS1 OOF, yet dropped to `0.629` on `stress_s_ref` with
+`0.084` `S` recall and `0.276` `f1_NS` on `stress_majority_s`).
+
+Adding out-of-fold DS1 stress evaluations (`src/training/stress_ds1.py`)
+guided two robustness improvements:
+
+- `patient_rel_q80_clean`: anchors beat RR durations against Q80 and ratios
+  against `1.0` with MAD scaling, while self-centering background RR stats.
+- Train-only augmentations in `WaveSeqBatchLoader`: unsupervised reference
+  dropout (`ref_drop_prob=0.10`), reference shift (`ref_shift_prob=0.05`),
+  and same-patient high-`S` burst augmentation (`s_burst_prob=0.15`).
+
+The resulting `WaveSeq-Transformer (W=45, q80_clean + s_burst)` led DS1
+normal + stress comparisons (`0.790` normal OOF, `0.749` `stress_s_ref` with
+`0.489` `S` recall, `0.604` `stress_majority_s` `f1_NS`, `0.968` `AP_S`),
+and a follow-up DS1 tuning sweep (`wp=0.35, ls=0.05`; `lr=5e-4, dropout=0.3,
+wd=0.03`; `s_burst=0.08`) confirmed the default configuration remained best.
+
+## 10. Where things stand
+
+The promoted production model is **WaveSeq-Transformer (W=45, 5-fold)**,
+which reaches **`f1_macro = 0.844`** on the locked DS2 inter-patient test
+set (`F1-N = 0.980`, `F1-S = 0.674`, `F1-V = 0.878`, Accuracy `0.962`,
+`AP-S = 0.765`, `AP-V = 0.941`), surpassing the project's `0.80` target.
+All five legacy baselines remain registered in `src/evaluate.py` and
+`src/saved_models/metrics/metrics.json` for direct comparison.

@@ -47,19 +47,29 @@ uncorrupted features, and kept because it's competitive.
 
 | Model | F1-N | F1-S | F1-V | F1-macro |
 |-------|------|------|------|----------|
-| CNN-MLP | 0.894 | 0.118 | 0.465 | 0.492 |
-| XGBoost (tabular baseline) | 0.955 | 0.324 | 0.759 | 0.680 |
-| TCN (W=45) | 0.967 | 0.286 | 0.825 | 0.693 |
+| CNN-MLP | 0.942 | 0.241 | 0.640 | 0.608 |
+| XGBoost (tabular baseline) | 0.955 | 0.324 | 0.760 | 0.680 |
+| TCN (W=45) | 0.954 | 0.386 | 0.743 | 0.694 |
 | Seq2Seq BiLSTM (W=45) | 0.972 | 0.446 | 0.814 | 0.744 |
-| **Transformer (W=45)** | **0.971** | **0.426** | **0.862** | **0.753** |
+| Transformer (W=45) | 0.971 | 0.426 | 0.862 | 0.753 |
+| **WaveSeq-Transformer (W=45, 5-fold)** | **0.980** | **0.674** | **0.878** | **0.844** |
 
 </div>
 
-The Transformer is currently the best-performing model, still short of the
-project's f1_macro ≥ 0.80 target. The S class (supraventricular ectopic beats)
-is the main bottleneck: it is diagnosed mostly by rhythm (RR intervals)
-rather than beat morphology, which is harder for the model to learn from a
-fixed-size window.
+**WaveSeq-Transformer (W=45, 5-fold)** is the promoted production model and surpasses the project's inter-patient `f1_macro >= 0.80` target (DS2 test detail: Accuracy `0.962`, S Precision/Recall `0.778/0.594`, V Precision/Recall `0.860/0.897`, AP-S `0.765`, AP-V `0.941`). It fuses raw 2-channel beat waveforms (`WaveEncoder1D`) with 61 patient-relative and matched-filter template features (`patient_rel_q80_clean`) in a 2-block pre-norm Transformer, trained with 5-fold patient-wise CV on DS1 and served via equal-weight logit averaging.
+
+Model selection and hyperparameter tuning were performed strictly on DS1 (`51,002` beats) using normal 5-fold out-of-fold metrics plus two stress evaluations (`stress_s_ref` and `stress_majority_s`, computed in `src/training/stress_ds1.py`):
+
+| DS1 5-fold OOF Variant | Normal F1-macro (N/S/V) | Stress `s_ref` F1 (`S_R`) | Stress `maj_S` F1-NS (`AP_S`) |
+|------------------------|-------------------------|---------------------------|-------------------------------|
+| WaveSeq-Trf W=45 (`patient_rel`) | 0.835 (0.987/0.630/0.886) | 0.629 (0.084) | 0.276 (0.854) |
+| WaveSeq-Trf W=45 (`q80` + `ref_drop`) | 0.809 (0.989/0.541/0.896) | 0.750 (0.333) | 0.424 (0.925) |
+| WaveSeq-TCN W=31 (`q80_clean` + `s_burst`) | 0.738 (0.977/0.404/0.832) | 0.739 (0.417) | 0.562 (0.942) |
+| WaveSeq-BiLSTM W=31 (`q80_clean` + `s_burst`) | 0.751 (0.978/0.452/0.822) | 0.673 (0.418) | 0.598 (0.948) |
+| **WaveSeq-Trf W=45 (`q80_clean` + `s_burst`)** | **0.790** (0.986/0.497/0.887) | 0.749 (**0.489**) | **0.604** (**0.968**) |
+| Tuning: `wp=0.35, ls=0.05` | 0.782 (0.988/0.444/0.914) | 0.772 (0.386) | 0.577 (0.899) |
+| Tuning: `lr=5e-4, drop=0.3, wd=0.03` | 0.750 (0.981/0.408/0.862) | 0.710 (0.438) | 0.574 (0.958) |
+| Tuning: `s_burst=0.08` | 0.734 (0.978/0.395/0.828) | 0.732 (0.348) | 0.531 (0.940) |
 
 ## Evaluation methodology
 
@@ -67,8 +77,11 @@ The dataset is split **patient-wise** (the inter-patient paradigm): all
 heartbeats from a given record (patient) are assigned to a single set, so no
 patient appears in both train and test. This follows the de Chazal DS1/DS2
 partition and is enforced in `split_data` (`src/data/splitter.py`) via the
-fixed `DS1_RECORDS`/`DS2_RECORDS`/`CV_RECORDS` record sets (train/val come
-from DS1, test is the fully unseen DS2).
+fixed `DS1_RECORDS`/`DS2_RECORDS`/`CV_RECORDS` record sets. Model development
+uses balanced 5-fold patient-wise GroupKFold CV on DS1 (`src/data/cv.py`) and
+DS1 out-of-fold stress validation (`src/training/stress_ds1.py`). DS2 is kept
+strictly locked for final test evaluation (`src/training/eval_ds2.py` and
+`src/evaluate.py`).
 
 This avoids **inter-patient data leakage**, where a random per-beat split lets
 the model memorise patient-specific morphology and report optimistic metrics
@@ -78,7 +91,7 @@ than an intra-patient split.
 ## Features
 - Data **preprocessing** and **feature extraction** from raw ECG signals.
 
-- **Training** of several sequence models (Seq2Seq BiLSTM, **Transformer**, TCN) and a CNN-MLP baseline using **PyTorch**.
+- **Training** of several sequence models (**WaveSeq-Transformer**, Seq2Seq BiLSTM, Transformer, TCN) and a CNN-MLP baseline using **PyTorch**.
 
 - Model **evaluation** using appropriate metrics for multiclass classification.
 
@@ -122,15 +135,15 @@ pip install -r requirements-dev.txt
 # 1. generate datasets with the patient-wise split
 python -m src.data.generate_data --mode deterministic
 python -m src.data.generate_sequences
-# 2. train a model (or tune + train xgb with ClearML)
-python -m src.pipeline train transformer
-python -m src.training.train_seq --model transformer
+# 2. train the production 5-fold WaveSeq-Transformer (or legacy baselines)
+python -m src.pipeline train wave_seq_transformer
+python -m src.training.cv_wave_seq --temporal-type transformer --feature-mode patient_rel_q80_clean --wave-mode raw --window 45 --ref-drop-prob 0.1 --ref-shift-prob 0.05 --s-burst-prob 0.15 --save-folds --save-dir src/saved_models/wave_seq_transformer
 ```
 Then serve the API with:
 ```bash
 python -m src.api
 ```
-This is the recommended option if you want to use this repo as a template to train your own models and try other combinations. Available models: `cnn_mlp`, `seq2seq`, `transformer`, `tcn`, `xgb` (swap `transformer` for any of them in the commands above).
+This is the recommended option if you want to use this repo as a template to train your own models and try other combinations. Available models: `wave_seq_transformer`, `cnn_mlp`, `seq2seq`, `transformer`, `tcn`, `xgb` (swap `wave_seq_transformer` for any of them in the commands above).
 
 ### 4. Train on Kaggle with Remote Bridge
 
@@ -195,13 +208,15 @@ HeartWaveML/
 │   └── DISTRIBUTED_TUNING.md      # ClearML multi-machine tuning setup
 ├── src/                          # Source code
 │   ├── data/
+│   │   ├── cv.py                 # Balanced 5-fold patient-wise CV splitter and loaders
 │   │   ├── download_dataset.py   # Script to download dataset
 │   │   ├── generate_data.py      # Script to generate the base/feat datasets
-│   │   ├── generate_sequences.py # Builds (N, W, 46) windows for Seq2Seq/Transformer/TCN
+│   │   ├── generate_sequences.py # Builds (N, W, 46) windows for legacy sequence models
 │   │   ├── features.py           # 36 morphological + 10 RR/HRV features
+│   │   ├── patient_features.py   # Patient-relative, template, and waveform transforms
 │   │   └── splitter.py           # Inter-patient DS1/DS2 split (de Chazal)
-│   ├── models/                   # PyTorch architectures, datasets, losses, engine, factory
-│   ├── training/                 # Training scripts (train_seq.py, train_cnn_mlp.py, train_xgb.py)
+│   ├── models/                   # PyTorch architectures (incl. wave_seq.py), datasets, losses, engine, factory
+│   ├── training/                 # Training & eval (cv_wave_seq.py, cv_seq.py, stress_ds1.py, eval_ds2.py, train_*.py)
 │   ├── tuning/                   # Hyperparameter tuning (tuner.py + tune_xgb.py)
 │   ├── pipelines/
 │   │   └── model_pipeline.py     # ClearML PipelineController (multi-machine tuning)
@@ -280,7 +295,7 @@ Per the AAMI convention, class 3 (Fusion) is **remapped into class 2**
 artifact rather than a heart rhythm to classify. This leaves the 3 final
 classes (N/S/V) reported in [Model results](#model-results).
 
-To fix the extreme class imbalance we use per-class weights instead of oversampling: `class_weight` for the many-to-one CNN-MLP and a per-position `sample_weight` array for the many-to-many models (Seq2Seq, Transformer, TCN), both computed in `src/utils.py`.
+To handle the extreme class imbalance without oversampling, sequence models use `SequenceCrossEntropyLoss` (`src/models/losses.py`) with damped inverse-frequency class weights (`weight_power=0.5`, computed per training fold), while legacy single-beat models use inverse-frequency weights from `src/utils.py`.
 
 ```python
 def get_class_weights(y_train):
@@ -297,8 +312,9 @@ And then we split the data into train, validation and test. Each model consumes 
 | Dataset | Description | Used by |
 |--------|-------|-------|
 | **base** | Scaled and filtered 187-sample signal | (kept for reference) |
-| **feat** | Signal + 46 engineered features | CNN-MLP |
-| **seq** | (N, W, 46) sequence windows around each beat | Seq2Seq, Transformer, TCN |
+| **feat** | Signal + 46 engineered features | CNN-MLP, XGBoost |
+| **seq** | (N, W, 46) sequence windows around each beat | Legacy Seq2Seq, Transformer, TCN |
+| **wave_seq** | (W, 2, 187) patient-normalized waveforms + (W, 61) patient-relative features | WaveSeq-Transformer (production) |
 
 </div>
 
