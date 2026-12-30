@@ -9,7 +9,7 @@ mlruns/
 mlartifacts/
 .ipynb_checkpoints/
 HeartWaveML.ipynb
-src/saved_models/*
+src/saved_models/?*
 !src/saved_models/*.dvc
 __pycache__/
 *.pyc
