@@ -1,0 +1,5 @@
+outs:
+- md5: 0132e02fd9d2339f6dd96c6dc0178e04
+  size: 2957033
+  hash: md5
+  path: modelSeq2Seq.pt

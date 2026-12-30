@@ -1,0 +1,5 @@
+outs:
+- md5: b0edcd1b865bac3e862365caf87af175
+  size: 3691559
+  hash: md5
+  path: modelCNNMLP.pt

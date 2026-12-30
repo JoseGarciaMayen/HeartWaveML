@@ -1,0 +1,5 @@
+outs:
+- md5: 08dddca7b3f22dd030b9fbeb21a031d6
+  size: 409661
+  hash: md5
+  path: modelTCN.pt

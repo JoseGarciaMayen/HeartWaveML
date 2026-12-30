@@ -1,0 +1,5 @@
+outs:
+- md5: 794940c407bb42a67de4f73dcc36b634
+  size: 134027
+  hash: md5
+  path: modelTransformer.pt
