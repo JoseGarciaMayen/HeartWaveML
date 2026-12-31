@@ -33,7 +33,7 @@ only (no body): `feat: ...`, `fix: ...`, `chore: ...`, `docs: ...`. Look at
 
 - Branch off `main`, open the PR against `main`.
 - Keep PRs scoped to one change.
-- CI (`test` + `build` jobs) must be green before merging.
+- CI (`test` job on PRs; `test` + Docker `build`/push on pushes to `main`) must be green before merging.
 - If your change touches the data pipeline or feature schema, see
   "Invariants" below - these are checked by `tests/test_splitter.py` and
   `tests/test_utils.py`, but it's worth knowing them before you start.
@@ -41,7 +41,7 @@ only (no body): `feat: ...`, `fix: ...`, `chore: ...`, `docs: ...`. Look at
 ## Invariants (do not break)
 
 - **Inter-patient split**: never mix DS1 and DS2 records. CV is a fixed
-  subset of DS1 (`{108, 205, 223}`), never DS2. See `src/data/splitter.py`.
+  subset of DS1 (`{223, 201, 118}`), never DS2. See `src/data/splitter.py`.
 - **RR/HRV features are always the last 10 columns** of the `feat` dataset.
 - **Scaler is fit on train only**, then applied unchanged to CV and test.
 - **`CENTER_IDX = WINDOW // 2`** for the sequence models - always derive

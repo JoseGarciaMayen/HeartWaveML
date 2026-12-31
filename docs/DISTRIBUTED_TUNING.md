@@ -1,16 +1,11 @@
-# Distributed Tuning with ClearML
+# Distributed Runs and Optional Tuning with ClearML
 
-Beyond experiment tracking, `PipelineController` (`src/pipelines/model_pipeline.py`)
-can run the full **tune → train → evaluate** flow for a model as jobs on a
-[ClearML](https://clear.ml/) queue, picked up by one or more `clearml-agent`
-workers. This lets you tune several models **in parallel on different
-machines** - e.g. run `transformer` on one VM, `seq2seq` on another, and
-`cnn_mlp` on your own laptop, all reporting to the same ClearML server.
-
-Three agent workers running pipeline steps for different models in parallel,
-as seen in the ClearML UI:
-
-![ClearML workers running pipelines in parallel](../assets/clearml_pipelines.png)
+Beyond experiment tracking (enabled automatically in PyTorch trainers whenever
+ClearML credentials are configured), `PipelineController`
+(`src/pipelines/model_pipeline.py`) runs the **train -> evaluate** flow for any
+model as jobs on a [ClearML](https://clear.ml/) queue, picked up by one or more
+`clearml-agent` workers. Pass `--tune` to prepend an Optuna tuning step on
+models that define a tuner (currently `xgb`).
 
 ## Single machine
 
@@ -23,17 +18,23 @@ as seen in the ClearML UI:
    clearml-agent daemon --queue default
    ```
    You need two, not one: `pipe.start()` enqueues a controller task in
-   addition to the `tune`/`train`/`evaluate` steps, and the controller
-   occupies one worker for the whole run. With a single worker, the
-   controller and the step it just enqueued deadlock - the controller waits
-   for the step to start, but no worker is free to run it.
+   addition to the pipeline steps, and the controller occupies one worker for
+   the whole run. With a single worker, the controller and the step it just
+   enqueued deadlock - the controller waits for the step to start, but no
+   worker is free to run it.
 3. Enqueue a pipeline:
    ```bash
+   python -m src.pipelines.model_pipeline wave_seq_transformer
    python -m src.pipelines.model_pipeline transformer
+   python -m src.pipelines.model_pipeline xgb --tune
    ```
-   Steps land in their own project per model (`HeartWaveML/transformer`),
+   Steps land in their own project per model (`HeartWaveML/<model>`),
    separate from the pipeline's own bookkeeping (visible under the
    **Pipelines** tab in the ClearML UI, not the Projects tree).
+
+To run agents as a systemd service, copy
+`deploy/clearml-agent@.service.example` and replace `<USER>` and `<REPO_PATH>`
+with your local user and repository path.
 
 ## Multiple machines
 
@@ -58,8 +59,8 @@ dvc pull
 clearml-agent daemon --queue my_machine_queue --create-queue
 clearml-agent daemon --queue my_machine_queue
 
-# 4. enqueue, pointing at that queue:
-python -m src.pipelines.model_pipeline seq2seq --queue my_machine_queue
+# 4. enqueue, pointing at that queue (add --tune for xgb when needed):
+python -m src.pipelines.model_pipeline wave_seq_transformer --queue my_machine_queue
 ```
 
 If the repo lives at a path other than `~/HeartWaveML` on that machine,
@@ -78,4 +79,4 @@ build-essential`) - otherwise `pip`/`uv pip install` fails with a missing
 `Python.h` error.
 
 For the debugging story behind these, see
-[`JOURNEY.md`](JOURNEY.md#6-building-a-real-clearml-pipeline-what-actually-broke).
+[`JOURNEY.md`](JOURNEY.md#6-scaling-tuning-across-machines).

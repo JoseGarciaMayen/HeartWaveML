@@ -15,21 +15,21 @@ one set. This gives lower numbers than a random split, but they are honest - the
 choice shaped everything that came after: a model that looks great on a
 random split can still fail badly here.
 
-## 2. Tree models: a fast baseline, then dropped
+## 2. Tree models: a fast baseline, then mostly dropped
 
 XGBoost, LightGBM, ExtraTrees, CatBoost and an ensemble were tried first,
 since tree models are cheap to train and a good sanity check. Once the
 inter-patient split was fully enforced (no leakage anywhere in the data
-pipeline), their honest scores plateaued around f1_macro 0.51–0.58. That is
-well below what sequence models later reached, so the tree models were
-removed from the repo entirely rather than kept as dead weight.
+pipeline), their honest scores plateaued around f1_macro 0.51-0.58. The earlier
+tree ensemble (LGBM, ExtraTrees, CatBoost, CONVXGB) was dropped from the repo,
+while XGBoost was later rebuilt cleanly on fixed features as a standalone
+tabular baseline.
 
-## 3. Complex models beat trees, consistently
+## 3. Sequence models beat tabular baselines, consistently
 
-After the tree ensemble was dropped, every neural architecture tried since
-(from a simple CNN baseline up through recurrent and attention-based
-sequence models) outperformed it on the honest inter-patient split, and
-each architectural change moved the score more than any single
+Every sequence architecture tried since (from recurrent to attention-based
+models) outperformed the tabular baselines on the honest inter-patient split,
+and each architectural change moved the score more than any single
 hyperparameter tweak. The clearest pattern: giving a model more temporal
 context to reason over (rather than classifying one isolated beat) is what
 consistently helped the hardest class, S, since it's diagnosed by rhythm
