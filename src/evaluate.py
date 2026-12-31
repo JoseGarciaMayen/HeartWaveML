@@ -101,15 +101,17 @@ def _compute_metrics(y_test, y_pred) -> dict:
     f1_per = f1_score(y_test, y_pred, average=None, labels=[0, 1, 2], zero_division=0)
     return {
         "accuracy": accuracy_score(y_test, y_pred),
-        "precision": precision_score(y_test, y_pred, average="weighted"),
-        "recall": recall_score(y_test, y_pred, average="weighted"),
+        "precision": precision_score(y_test, y_pred, average="weighted", zero_division=0),
+        "recall": recall_score(y_test, y_pred, average="weighted", zero_division=0),
         "f1_N": float(f1_per[0]),
         "f1_S": float(f1_per[1]),
         "f1_V": float(f1_per[2]),
-        "f1_macro": f1_score(y_test, y_pred, average="macro"),
-        "f1_weighted": f1_score(y_test, y_pred, average="weighted"),
-        "f2_macro": fbeta_score(y_test, y_pred, beta=2, average="macro"),
-        "f2_weighted": fbeta_score(y_test, y_pred, beta=2, average="weighted"),
+        "f1_macro": f1_score(y_test, y_pred, average="macro", labels=[0, 1, 2], zero_division=0),
+        "f1_weighted": f1_score(y_test, y_pred, average="weighted", zero_division=0),
+        "f2_macro": fbeta_score(
+            y_test, y_pred, beta=2, average="macro", labels=[0, 1, 2], zero_division=0
+        ),
+        "f2_weighted": fbeta_score(y_test, y_pred, beta=2, average="weighted", zero_division=0),
         "labels": labels,
         "cm": confusion_matrix(y_test, y_pred, labels=labels, normalize="true"),
     }
@@ -176,12 +178,32 @@ def _report_clearml_plots(name: str, metrics: dict, class_labels: list[str]):
     logger.report_table(title="Test metrics", series=name, table_plot=summary_df, iteration=0)
 
 
+def _load_split_data(cfg: dict, split: str, data_cache: dict | None = None):
+    if "load_data" in cfg:
+        cache_key = ("seq", split)
+        if data_cache is not None and cache_key in data_cache:
+            return data_cache[cache_key]
+        X, y_arr = cfg["load_data"](split)
+        data = (X, pd.Series(y_arr))
+    else:
+        path = cfg["data_path"](split)
+        cache_key = ("csv", path)
+        if data_cache is not None and cache_key in data_cache:
+            return data_cache[cache_key]
+        data = load_csv_split(path)
+    if data_cache is not None:
+        data_cache[cache_key] = data
+    return data
+
+
 def evaluate_model(
     key: str,
     model_path: str | None = None,
     split: str = "test",
     *,
     interim_path: str | None = None,
+    data_cache: dict | None = None,
+    model_cache: dict | None = None,
 ) -> dict:
     cfg = EVAL_CONFIG[key]
     model_path = model_path or cfg["model_path"]
@@ -213,12 +235,13 @@ def evaluate_model(
             return metrics
         raise ValueError(f"Unsupported split '{split}' for fold ensemble '{key}'.")
 
-    if "load_data" in cfg:
-        X, y_arr = cfg["load_data"](split)
-        y = pd.Series(y_arr)
+    X, y = _load_split_data(cfg, split, data_cache)
+    if model_cache is not None and model_path in model_cache:
+        model = model_cache[model_path]
     else:
-        X, y = load_csv_split(cfg["data_path"](split))
-    model = _load_model(model_path)
+        model = _load_model(model_path)
+        if model_cache is not None:
+            model_cache[model_path] = model
     y_pred = cfg["predict"](model, X)
     metrics = _compute_metrics(y, y_pred)
     _print_metrics(f"{key} ({split})", metrics)
@@ -251,10 +274,76 @@ def update_metrics_file(
     return summary
 
 
+def promote_candidate(
+    key: str,
+    *,
+    data_cache: dict | None = None,
+    model_cache: dict | None = None,
+) -> float | None:
+    prod_path = EVAL_CONFIG[key]["model_path"]
+    candidate_path = f"{CANDIDATES_DIR}/{os.path.basename(prod_path)}"
+    if not os.path.exists(candidate_path):
+        return None
+
+    prod_exists = os.path.exists(prod_path)
+    cv_f1 = None
+    promoted = False
+    try:
+        cand_cv = evaluate_model(
+            key,
+            candidate_path,
+            split="cv",
+            data_cache=data_cache,
+            model_cache=model_cache,
+        )["f1_macro"]
+    except Exception as e:
+        print(f"\nSkipping candidate {key}: cv evaluation failed ({type(e).__name__}: {e})")
+        cand_cv = None
+
+    if cand_cv is not None:
+        prev_cv = float("-inf")
+        if prod_exists:
+            prev_cv = evaluate_model(
+                key,
+                prod_path,
+                split="cv",
+                data_cache=data_cache,
+                model_cache=model_cache,
+            )["f1_macro"]
+
+        if cand_cv > prev_cv:
+            if os.path.isdir(candidate_path):
+                if os.path.exists(prod_path):
+                    shutil.rmtree(prod_path)
+                shutil.copytree(candidate_path, prod_path)
+            else:
+                shutil.copy2(candidate_path, prod_path)
+            cv_f1 = cand_cv
+            promoted = True
+            print(f"[promoted] {key}: cv_f1_macro {cand_cv:.4f} > {prev_cv:.4f}")
+        else:
+            cv_f1 = prev_cv
+            print(f"[discarded] {key}: candidate cv_f1_macro {cand_cv:.4f} <= {prev_cv:.4f}")
+
+    if os.path.isdir(candidate_path):
+        shutil.rmtree(candidate_path)
+    else:
+        os.remove(candidate_path)
+
+    if model_cache is not None:
+        model_cache.pop(candidate_path, None)
+        if promoted:
+            model_cache.pop(prod_path, None)
+
+    return cv_f1
+
+
 def evaluate_all() -> dict:
     """Selection uses the CV split only. Test is evaluated once per run, purely
     for reporting, and never decides promotion (avoids test-set leakage)."""
     results = {}
+    data_cache: dict = {}
+    model_cache: dict = {}
     for key in EVAL_CONFIG:
         prod_path = EVAL_CONFIG[key]["model_path"]
         candidate_path = f"{CANDIDATES_DIR}/{os.path.basename(prod_path)}"
@@ -265,39 +354,8 @@ def evaluate_all() -> dict:
             print(f"\nSkipping {key}: model artifact not found")
             continue
 
-        cv_f1 = None
-        if has_candidate:
-            try:
-                cand_cv = evaluate_model(key, candidate_path, split="cv")["f1_macro"]
-            except Exception as e:
-                print(f"\nSkipping candidate {key}: cv evaluation failed ({type(e).__name__}: {e})")
-                cand_cv = None
-
-            if cand_cv is not None:
-                prev_cv = float("-inf")
-                if prod_exists:
-                    prev_cv = evaluate_model(key, prod_path, split="cv")["f1_macro"]
-
-                if cand_cv > prev_cv:
-                    if os.path.isdir(candidate_path):
-                        if os.path.exists(prod_path):
-                            shutil.rmtree(prod_path)
-                        shutil.copytree(candidate_path, prod_path)
-                    else:
-                        shutil.copy2(candidate_path, prod_path)
-                    prod_exists = True
-                    cv_f1 = cand_cv
-                    print(f"[promoted] {key}: cv_f1_macro {cand_cv:.4f} > {prev_cv:.4f}")
-                else:
-                    cv_f1 = prev_cv
-                    print(
-                        f"[discarded] {key}: candidate cv_f1_macro {cand_cv:.4f} <= {prev_cv:.4f}"
-                    )
-
-            if os.path.isdir(candidate_path):
-                shutil.rmtree(candidate_path)
-            else:
-                os.remove(candidate_path)
+        cv_f1 = promote_candidate(key, data_cache=data_cache, model_cache=model_cache)
+        prod_exists = os.path.exists(prod_path)
 
         if not prod_exists:
             print(
@@ -306,13 +364,17 @@ def evaluate_all() -> dict:
             continue
 
         try:
-            test_metrics = evaluate_model(key, prod_path, split="test")
+            test_metrics = evaluate_model(
+                key, prod_path, split="test", data_cache=data_cache, model_cache=model_cache
+            )
         except Exception as e:
             print(f"\nSkipping {key}: test evaluation failed ({type(e).__name__}: {e})")
             continue
 
         if cv_f1 is None:
-            cv_f1 = evaluate_model(key, prod_path, split="cv")["f1_macro"]
+            cv_f1 = evaluate_model(
+                key, prod_path, split="cv", data_cache=data_cache, model_cache=model_cache
+            )["f1_macro"]
 
         results[key] = test_metrics
         update_metrics_file(key, test_metrics, cv_f1)
@@ -330,6 +392,9 @@ if __name__ == "__main__":
     if args.model is None:
         evaluate_all()
     else:
-        test_res = evaluate_model(args.model, split="test")
-        cv_res = evaluate_model(args.model, split="cv")["f1_macro"]
+        model_cache: dict = {}
+        cv_res = promote_candidate(args.model, model_cache=model_cache)
+        test_res = evaluate_model(args.model, split="test", model_cache=model_cache)
+        if cv_res is None:
+            cv_res = evaluate_model(args.model, split="cv", model_cache=model_cache)["f1_macro"]
         update_metrics_file(args.model, test_res, cv_res)
