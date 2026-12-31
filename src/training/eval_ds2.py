@@ -30,7 +30,6 @@ from src.models.engine import (
 )
 from src.models.factory import load_model
 
-FOCUS_DS2_RECORDS: tuple[str, ...] = ("232", "222", "202", "219", "231", "200", "213", "228")
 CLASS_NAMES: tuple[str, str, str] = ("N", "S", "V")
 
 
@@ -296,11 +295,12 @@ def _print_ds2_report(report: dict) -> None:
     if primary:
         focus_entry = report["ensembles"].get(primary) or report["models"].get(primary)
     if focus_entry is not None:
-        print(f"\n[focus records for {primary}]")
-        for rec in FOCUS_DS2_RECORDS:
-            rd = focus_entry["per_record"].get(rec)
-            if rd is None:
-                continue
+        print(f"\n[per-record S/V breakdown for {primary}]")
+        ordered = sorted(
+            focus_entry["per_record"].items(),
+            key=lambda item: (-(item[1]["true"][1] + item[1]["true"][2]), item[0]),
+        )
+        for rec, rd in ordered:
             print(
                 f"  {rec}: S={rd['tp'][1]}/{rd['true'][1]}(FP={rd['fp'][1]}) | "
                 f"V={rd['tp'][2]}/{rd['true'][2]}(FP={rd['fp'][2]})"

@@ -13,6 +13,7 @@ from src.models.factory import build_model
 from src.training.cv_seq import run_sequence_cv
 from src.training.cv_wave_seq import run_wave_sequence_cv
 from src.training.eval_ds2 import (
+    _print_ds2_report,
     apply_saved_scaler,
     evaluate_milestones_ds2,
     predict_fold_ensemble_ds2,
@@ -181,3 +182,35 @@ def test_evaluate_milestones_ds2_end_to_end_cpu(tmp_path):
         assert np.isfinite(npz[key]).all()
     assert np.allclose(npz["ens_mix"], 0.5 * (npz["tr_base"] + npz["ws_bilstm"]), atol=1e-6)
     assert set(np.unique(npz["records"]).tolist()) == expected_ds2_recs
+
+
+def test_print_ds2_report_sorts_records_by_abnormal_beats(capsys):
+    report = {
+        "primary": "m1",
+        "n_beats": 30,
+        "n_records": 3,
+        "class_counts": [21, 6, 3],
+        "models": {
+            "m1": {
+                "f1_macro": 0.8,
+                "f1_N": 0.9,
+                "f1_S": 0.7,
+                "f1_V": 0.8,
+                "precision": [0.9, 0.7, 0.8],
+                "recall": [0.9, 0.7, 0.8],
+                "ap_S": 0.7,
+                "ap_V": 0.8,
+                "per_record": {
+                    "101": {"true": [8, 1, 1], "tp": [8, 1, 1], "fp": [0, 0, 0]},
+                    "102": {"true": [5, 5, 0], "tp": [5, 4, 0], "fp": [0, 1, 0]},
+                    "100": {"true": [8, 0, 2], "tp": [8, 0, 2], "fp": [0, 0, 0]},
+                },
+            }
+        },
+        "ensembles": {},
+    }
+    _print_ds2_report(report)
+    out = capsys.readouterr().out
+    assert "[per-record S/V breakdown for m1]" in out
+    rec_lines = [line.strip() for line in out.splitlines() if ": S=" in line]
+    assert [line.split(":", 1)[0] for line in rec_lines] == ["102", "100", "101"]
