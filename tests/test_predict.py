@@ -1,3 +1,7 @@
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 
@@ -144,3 +148,48 @@ def test_predict_record_missing_folds_raises(tmp_path):
     empty_dir.mkdir()
     with pytest.raises(FileNotFoundError):
         predict_record(_synthetic_beats(n=5), model=str(empty_dir))
+
+
+def test_model_artifacts_available(tmp_path):
+    missing = tmp_path / "missing"
+    assert predict_module.model_artifacts_available(str(missing)) is False
+
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    assert predict_module.model_artifacts_available(str(empty_dir)) is False
+
+    bundle_dir = tmp_path / "bundle"
+    folds_dir = bundle_dir / "folds"
+    folds_dir.mkdir(parents=True)
+    (folds_dir / "fold_0.pt").write_bytes(b"pt")
+    assert predict_module.model_artifacts_available(str(bundle_dir)) is True
+
+    single_file = tmp_path / "model.pt"
+    single_file.write_bytes(b"pt")
+    assert predict_module.model_artifacts_available(str(single_file)) is True
+
+
+def test_get_cached_model_loads_once_under_concurrency(tmp_path, monkeypatch):
+    model_file = tmp_path / "model.pt"
+    model_file.write_bytes(b"pt")
+    calls = []
+    call_lock = threading.Lock()
+    barrier = threading.Barrier(4)
+
+    def fake_load(path):
+        time.sleep(0.05)
+        with call_lock:
+            calls.append(path)
+        return ("m", {"model_type": "transformer"})
+
+    monkeypatch.setattr(predict_module, "_load_model", fake_load)
+
+    def worker(_):
+        barrier.wait()
+        return predict_module._get_cached_model(str(model_file))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(worker, range(4)))
+
+    assert len(calls) == 1
+    assert all(r == results[0] for r in results)

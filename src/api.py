@@ -1,5 +1,6 @@
 import sys
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime
 
 import psutil
@@ -15,12 +16,34 @@ BEAT_LENGTH = 187
 MAX_BEATS = 5000
 
 try:
-    from src.predict import predict_record
+    from src.predict import model_artifacts_available, predict_record, warmup_model
 
     PREDICT_AVAILABLE = True
 except ImportError as e:
     PREDICT_AVAILABLE = False
+
+    def model_artifacts_available(*_args, **_kwargs) -> bool:
+        return False
+
+    def warmup_model(*_args, **_kwargs) -> bool:
+        return False
+
     print(f"Warning: predict function not available. Error: {e}")
+
+
+def _predict_ready() -> bool:
+    return bool(PREDICT_AVAILABLE and model_artifacts_available())
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if PREDICT_AVAILABLE:
+        try:
+            warmup_model()
+        except Exception as e:
+            print(f"Warning: model warmup skipped. Error: {e}")
+    yield
+
 
 app = FastAPI(
     title="HeartWaveML API",
@@ -30,6 +53,7 @@ app = FastAPI(
         "name": "Jose García Mayén",
         "email": "josegarciamayen@gmail.com",
     },
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -119,7 +143,7 @@ def api_info():
         "model_type": "WaveSeq-Transformer (5-fold ensemble)",
         "input_shape": f"(n_beats, {WINDOW}, 2x187 wave + 61 patient-relative tabular)",
         "output": "Classification of every beat in the recording",
-        "available": PREDICT_AVAILABLE,
+        "available": _predict_ready(),
     }
 
     return InfoResponse(
@@ -167,6 +191,12 @@ def classify_ecg(recording: ECGRecording):
 
     except HTTPException:
         raise
+    except FileNotFoundError as e:
+        error_count += 1
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Prediction model artifacts not available",
+        ) from e
     except Exception as e:
         error_count += 1
         raise HTTPException(
@@ -190,7 +220,7 @@ def health_check():
         status="healthy",
         timestamp=datetime.now().isoformat(),
         uptime_seconds=round(uptime, 2),
-        predict_available=PREDICT_AVAILABLE,
+        predict_available=_predict_ready(),
         system_info=system_info,
     )
 

@@ -57,3 +57,31 @@ def test_predict_too_many_beats_is_rejected(mock_predict, monkeypatch):
     monkeypatch.setattr(api, "MAX_BEATS", 10)
     resp = client.post("/predict", json=_recording_payload(n=11))
     assert resp.status_code == 422
+
+
+def test_health_reflects_model_artifacts(monkeypatch):
+    monkeypatch.setattr(api, "PREDICT_AVAILABLE", True)
+    monkeypatch.setattr(api, "model_artifacts_available", lambda: False)
+    assert client.get("/health").json()["predict_available"] is False
+
+    monkeypatch.setattr(api, "model_artifacts_available", lambda: True)
+    assert client.get("/health").json()["predict_available"] is True
+
+
+def test_predict_missing_artifacts_returns_503(monkeypatch):
+    def _raise_missing(beats):
+        raise FileNotFoundError("missing folds")
+
+    monkeypatch.setattr(api, "PREDICT_AVAILABLE", True)
+    monkeypatch.setattr(api, "predict_record", _raise_missing, raising=False)
+    resp = client.post("/predict", json=_recording_payload(n=10))
+    assert resp.status_code == 503
+
+
+def test_lifespan_triggers_warmup_once(monkeypatch):
+    calls = []
+    monkeypatch.setattr(api, "PREDICT_AVAILABLE", True)
+    monkeypatch.setattr(api, "warmup_model", lambda: calls.append(True))
+    with TestClient(api.app):
+        pass
+    assert calls == [True]

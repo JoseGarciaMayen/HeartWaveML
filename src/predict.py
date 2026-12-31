@@ -1,4 +1,5 @@
 import functools
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,7 @@ from src.preprocessing import preprocess_record, preprocess_wave_record
 
 DEFAULT_MODEL_PATH = "src/saved_models/wave_seq_transformer"
 CENTER_IDX = SEQUENCES.get("window", 45) // 2
+_MODEL_CACHE_LOCK = threading.Lock()
 
 
 def _load_fold_ensemble(model_dir: Path) -> tuple[list[tuple[object, dict]], dict]:
@@ -62,6 +64,25 @@ def _cached_model(model_path: str):
     if path.is_dir() or (not path.suffix and not path.exists()):
         return _load_fold_ensemble(path)
     return _load_model(model_path)
+
+
+def _get_cached_model(model_path: str):
+    with _MODEL_CACHE_LOCK:
+        return _cached_model(model_path)
+
+
+def model_artifacts_available(model_path: str = DEFAULT_MODEL_PATH) -> bool:
+    path = Path(model_path)
+    if path.is_dir():
+        return any((path / "folds").glob("fold_*.pt"))
+    return path.is_file()
+
+
+def warmup_model(model_path: str = DEFAULT_MODEL_PATH) -> bool:
+    if not model_artifacts_available(model_path):
+        return False
+    _get_cached_model(model_path)
+    return True
 
 
 def _predict_wave_folds(
@@ -125,7 +146,7 @@ def predict_record(beats: list[dict], model: str = DEFAULT_MODEL_PATH) -> list[i
     if len(beats) == 0:
         raise ValueError("beats must not be empty")
 
-    loaded, payload = _cached_model(model)
+    loaded, payload = _get_cached_model(model)
     model_type = payload.get("model_type")
     if model_type == "wave_seq_ensemble":
         return _predict_wave_folds(beats, loaded, payload)
