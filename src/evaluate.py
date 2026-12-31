@@ -212,6 +212,9 @@ def evaluate_model(
             summary_path = Path(model_path) / "cv_summary.json"
             if not summary_path.exists():
                 raise FileNotFoundError(f"CV summary not found: {summary_path}")
+            folds_dir = Path(model_path) / "folds"
+            if not any(folds_dir.glob("fold_*.pt")):
+                raise FileNotFoundError(f"No fold checkpoints found under {folds_dir}")
             oof = json.loads(summary_path.read_text())["oof_metrics"]
             metrics = {
                 "f1_macro": float(oof["f1_macro"]),
@@ -303,20 +306,47 @@ def promote_candidate(
     if cand_cv is not None:
         prev_cv = float("-inf")
         if prod_exists:
-            prev_cv = evaluate_model(
-                key,
-                prod_path,
-                split="cv",
-                data_cache=data_cache,
-                model_cache=model_cache,
-            )["f1_macro"]
+            try:
+                prev_cv = evaluate_model(
+                    key,
+                    prod_path,
+                    split="cv",
+                    data_cache=data_cache,
+                    model_cache=model_cache,
+                )["f1_macro"]
+            except Exception as e:
+                print(
+                    f"\nWarning: existing production {key} cv evaluation failed "
+                    f"({type(e).__name__}: {e}); allowing replacement."
+                )
+                prev_cv = float("-inf")
 
         if cand_cv > prev_cv:
             if os.path.isdir(candidate_path):
-                if os.path.exists(prod_path):
-                    shutil.rmtree(prod_path)
-                shutil.copytree(candidate_path, prod_path)
+                staging_path = f"{prod_path}.promoting"
+                backup_path = f"{prod_path}.backup"
+                if os.path.exists(staging_path):
+                    shutil.rmtree(staging_path)
+                if os.path.exists(backup_path):
+                    shutil.rmtree(backup_path)
+                os.makedirs(os.path.dirname(prod_path) or ".", exist_ok=True)
+                shutil.copytree(candidate_path, staging_path)
+                moved_old = False
+                try:
+                    if os.path.exists(prod_path):
+                        os.replace(prod_path, backup_path)
+                        moved_old = True
+                    os.replace(staging_path, prod_path)
+                except Exception:
+                    if moved_old and os.path.exists(backup_path) and not os.path.exists(prod_path):
+                        os.replace(backup_path, prod_path)
+                    if os.path.exists(staging_path):
+                        shutil.rmtree(staging_path)
+                    raise
+                if moved_old and os.path.exists(backup_path):
+                    shutil.rmtree(backup_path)
             else:
+                os.makedirs(os.path.dirname(prod_path) or ".", exist_ok=True)
                 shutil.copy2(candidate_path, prod_path)
             cv_f1 = cand_cv
             promoted = True
@@ -372,9 +402,13 @@ def evaluate_all() -> dict:
             continue
 
         if cv_f1 is None:
-            cv_f1 = evaluate_model(
-                key, prod_path, split="cv", data_cache=data_cache, model_cache=model_cache
-            )["f1_macro"]
+            try:
+                cv_f1 = evaluate_model(
+                    key, prod_path, split="cv", data_cache=data_cache, model_cache=model_cache
+                )["f1_macro"]
+            except Exception as e:
+                print(f"\nSkipping {key}: cv evaluation failed ({type(e).__name__}: {e})")
+                continue
 
         results[key] = test_metrics
         update_metrics_file(key, test_metrics, cv_f1)
@@ -385,6 +419,26 @@ def evaluate_all() -> dict:
     return results
 
 
+def evaluate_single(key: str) -> dict:
+    data_cache: dict = {}
+    model_cache: dict = {}
+    prod_path = EVAL_CONFIG[key]["model_path"]
+    cv_f1 = promote_candidate(key, data_cache=data_cache, model_cache=model_cache)
+    if not os.path.exists(prod_path):
+        raise FileNotFoundError(
+            f"No production artifact for '{key}' at '{prod_path}' after candidate check."
+        )
+    test_res = evaluate_model(
+        key, prod_path, split="test", data_cache=data_cache, model_cache=model_cache
+    )
+    if cv_f1 is None:
+        cv_f1 = evaluate_model(
+            key, prod_path, split="cv", data_cache=data_cache, model_cache=model_cache
+        )["f1_macro"]
+    update_metrics_file(key, test_res, cv_f1)
+    return test_res
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Evaluate HeartWaveML models.")
     parser.add_argument("--model", default=None, choices=list(EVAL_CONFIG))
@@ -392,9 +446,4 @@ if __name__ == "__main__":
     if args.model is None:
         evaluate_all()
     else:
-        model_cache: dict = {}
-        cv_res = promote_candidate(args.model, model_cache=model_cache)
-        test_res = evaluate_model(args.model, split="test", model_cache=model_cache)
-        if cv_res is None:
-            cv_res = evaluate_model(args.model, split="cv", model_cache=model_cache)["f1_macro"]
-        update_metrics_file(args.model, test_res, cv_res)
+        evaluate_single(args.model)

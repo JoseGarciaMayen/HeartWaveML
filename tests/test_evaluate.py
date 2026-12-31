@@ -101,3 +101,66 @@ def test_promote_candidate_dir_and_cleanup(tmp_path, monkeypatch):
     assert not cand_dir.exists()
     promoted = json.loads((prod_dir / "cv_summary.json").read_text())
     assert promoted["oof_metrics"]["f1_macro"] == pytest.approx(0.85)
+
+
+def test_evaluate_cv_requires_fold_checkpoints(tmp_path, monkeypatch):
+    bundle_dir = tmp_path / "wave_seq_transformer"
+    bundle_dir.mkdir()
+    (bundle_dir / "cv_summary.json").write_text(json.dumps({"oof_metrics": {"f1_macro": 0.8}}))
+    monkeypatch.setattr(
+        ev,
+        "EVAL_CONFIG",
+        {"wave_seq_transformer": {"model_path": str(bundle_dir), "is_fold_ensemble": True}},
+    )
+    with pytest.raises(FileNotFoundError, match="No fold checkpoints"):
+        ev.evaluate_model("wave_seq_transformer", model_path=str(bundle_dir), split="cv")
+
+
+def test_promote_candidate_preserves_prod_if_candidate_missing_folds(tmp_path, monkeypatch):
+    prod_dir = tmp_path / "wave_seq_transformer"
+    (prod_dir / "folds").mkdir(parents=True)
+    (prod_dir / "folds" / "fold_0.pt").write_bytes(b"prod")
+    (prod_dir / "cv_summary.json").write_text(json.dumps({"oof_metrics": {"f1_macro": 0.70}}))
+
+    cand_root = tmp_path / "candidates"
+    cand_dir = cand_root / "wave_seq_transformer"
+    cand_dir.mkdir(parents=True)
+    (cand_dir / "cv_summary.json").write_text(json.dumps({"oof_metrics": {"f1_macro": 0.99}}))
+
+    monkeypatch.setattr(ev, "CANDIDATES_DIR", str(cand_root))
+    monkeypatch.setattr(
+        ev,
+        "EVAL_CONFIG",
+        {"wave_seq_transformer": {"model_path": str(prod_dir), "is_fold_ensemble": True}},
+    )
+
+    assert ev.promote_candidate("wave_seq_transformer") is None
+    assert (prod_dir / "folds" / "fold_0.pt").read_bytes() == b"prod"
+    assert not cand_dir.exists()
+
+
+def test_promote_candidate_replaces_corrupt_prod(tmp_path, monkeypatch):
+    prod_dir = tmp_path / "wave_seq_transformer"
+    prod_dir.mkdir()
+    (prod_dir / "cv_summary.json").write_text("{corrupt")
+
+    cand_root = tmp_path / "candidates"
+    cand_dir = cand_root / "wave_seq_transformer"
+    (cand_dir / "folds").mkdir(parents=True)
+    (cand_dir / "folds" / "fold_0.pt").write_bytes(b"cand")
+    (cand_dir / "cv_summary.json").write_text(json.dumps({"oof_metrics": {"f1_macro": 0.82}}))
+
+    monkeypatch.setattr(ev, "CANDIDATES_DIR", str(cand_root))
+    monkeypatch.setattr(
+        ev,
+        "EVAL_CONFIG",
+        {"wave_seq_transformer": {"model_path": str(prod_dir), "is_fold_ensemble": True}},
+    )
+
+    def fake_eval(key, model_path=None, split="test", **kwargs):
+        data = json.loads((ev.Path(model_path) / "cv_summary.json").read_text())
+        return {"f1_macro": float(data["oof_metrics"]["f1_macro"])}
+
+    monkeypatch.setattr(ev, "evaluate_model", fake_eval)
+    assert ev.promote_candidate("wave_seq_transformer") == pytest.approx(0.82)
+    assert (prod_dir / "folds" / "fold_0.pt").read_bytes() == b"cand"

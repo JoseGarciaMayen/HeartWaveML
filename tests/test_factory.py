@@ -106,3 +106,28 @@ def test_factory_roundtrip_and_predict_cnn_mlp_input_variants(tmp_path):
 def test_build_model_rejects_unknown_type():
     with pytest.raises(ValueError, match="Unknown model_type"):
         build_model("unknown_arch", {})
+
+
+def test_load_model_keeps_payload_state_dict_on_cpu(tmp_path):
+    cfg = {
+        "n_features": 4,
+        "d_model": 8,
+        "num_heads": 2,
+        "ff_dim": 16,
+        "num_blocks": 1,
+        "dropout": 0.1,
+        "num_classes": 3,
+    }
+    model = build_model("transformer", cfg)
+    ckpt = tmp_path / "tf.pt"
+    save_checkpoint(ckpt, model, model_type="transformer", config=cfg, best_f1_macro=0.5, epoch=1)
+
+    loaded, payload = load_model(ckpt, device="cpu")
+    assert all(v.device.type == "cpu" for v in payload["model_state_dict"].values())
+    out = predict_array(
+        loaded,
+        np.zeros((2, 5, 4), dtype=np.float32),
+        model_type="transformer",
+        device="cpu",
+    )
+    assert out.shape == (2, 5, 3)

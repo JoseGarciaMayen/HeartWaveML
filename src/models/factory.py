@@ -35,7 +35,7 @@ def load_model(
     device: str | torch.device = "cpu",
 ) -> tuple[nn.Module, dict]:
     target_device = resolve_device(device)
-    payload = load_checkpoint(checkpoint_path, device=target_device)
+    payload = load_checkpoint(checkpoint_path, device="cpu")
     model = build_model(payload["model_type"], payload["config"])
     model.load_state_dict(payload["model_state_dict"])
     model.to(target_device)
@@ -51,9 +51,12 @@ def predict_array(
     batch_size: int = 512,
     device: str | torch.device | None = None,
 ) -> np.ndarray:
-    target_device = (
-        resolve_device(device) if device is not None else next(model.parameters()).device
-    )
+    if device is not None:
+        target_device = resolve_device(device)
+        if next(model.parameters()).device != target_device:
+            model.to(target_device)
+    else:
+        target_device = next(model.parameters()).device
     model.eval()
     chunks: list[np.ndarray] = []
 

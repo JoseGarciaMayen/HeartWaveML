@@ -24,7 +24,11 @@ def _train_wave_seq_transformer():
     }
     params = {k: v for k, v in WAVE_SEQ.items() if k not in meta_keys}
     prod_dir = Path(str(WAVE_SEQ.get("model_dir", "src/saved_models/wave_seq_transformer")))
-    save_dir = str(Path(CANDIDATES_DIR) / prod_dir.name)
+    cand_dir = Path(CANDIDATES_DIR) / prod_dir.name
+    stale_folds_dir = cand_dir / "folds"
+    if stale_folds_dir.is_dir():
+        for old_ckpt in stale_folds_dir.glob("fold_*.pt"):
+            old_ckpt.unlink()
     run_wave_sequence_cv(
         temporal_type=str(WAVE_SEQ.get("temporal_type", "transformer")),
         feature_mode=str(WAVE_SEQ.get("feature_mode", "patient_rel_q80_clean")),
@@ -33,7 +37,7 @@ def _train_wave_seq_transformer():
         n_splits=int(WAVE_SEQ.get("n_splits", 5)),
         seed=int(WAVE_SEQ.get("seed", 42)),
         params=params,
-        save_dir=save_dir,
+        save_dir=str(cand_dir),
         save_folds=True,
     )
 
@@ -85,7 +89,8 @@ def data(mode: str = "deterministic") -> None:
     print("\n--- Preparing dataset ---")
     download_and_extract()
     generateData(data=mode)
-    generate_sequences()
+    if mode != "no_feat":
+        generate_sequences()
 
 
 def serve(host: str = "0.0.0.0", port: int = 8000) -> None:
@@ -136,10 +141,23 @@ def evaluate(model_key: str = DEFAULT_EVAL_MODEL):
             raise SystemExit(
                 f"'{model_key}' not in EVAL_CONFIG. Choose from: {', '.join(ev.EVAL_CONFIG)}"
             )
-        cv_f1 = ev.promote_candidate(model_key)
-        test_res = ev.evaluate_model(model_key, split="test")
+        data_cache: dict = {}
+        model_cache: dict = {}
+        cv_f1 = ev.promote_candidate(model_key, data_cache=data_cache, model_cache=model_cache)
+        prod_path = ev.EVAL_CONFIG[model_key]["model_path"]
+        import os
+
+        if cv_f1 is None and not os.path.exists(prod_path):
+            raise FileNotFoundError(
+                f"No production artifact for '{model_key}' at '{prod_path}' after candidate check."
+            )
+        test_res = ev.evaluate_model(
+            model_key, split="test", data_cache=data_cache, model_cache=model_cache
+        )
         if cv_f1 is None:
-            cv_f1 = ev.evaluate_model(model_key, split="cv")["f1_macro"]
+            cv_f1 = ev.evaluate_model(
+                model_key, split="cv", data_cache=data_cache, model_cache=model_cache
+            )["f1_macro"]
         ev.update_metrics_file(model_key, test_res, cv_f1)
 
 
