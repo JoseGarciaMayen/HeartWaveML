@@ -75,6 +75,26 @@ Model selection was performed strictly on DS1 (`51,002` beats) using normal 5-fo
 
 That lead on the DS1 stress benchmarks (`S` recall `0.489` on `stress_s_ref`, `f1_NS` `0.604` and `AP_S` `0.968` on `stress_majority_s`) carried directly into the locked DS2 test set: while `WaveSeq-TCN` (`0.771`) and `WaveSeq-BiLSTM` (`0.778`) already beat every legacy baseline, `WaveSeq-Transformer` pulled clearly ahead on `F1-S` (`0.674` vs `0.433`/`0.449`) and overall `F1-macro` (`0.844`).
 
+### Model Compression & Serving
+
+To reduce model size, CPU latency, and Docker image footprint without changing DS1/DS2 discipline, the 5-fold `WaveSeq-Transformer` teacher was distilled on DS1 into compact single-model students, exported to ONNX with embedded `StandardScaler`, quantized to INT8 (`int8_dyn`), and served with strided window tiling (`stride=15`) plus vectorized NumPy preprocessing.
+
+Student selection was performed strictly on DS1 (5-fold CV + stress checks):
+- `trf_med` (`int8_dyn`, `s=15`) was selected as the API default: DS1 OOF `0.780`, `stress_s_ref` `0.775` (vs teacher `0.749`), and `maj_S` `V_FP` `66` (vs teacher `133`).
+- A DS1 knowledge-distillation ablation on `trf_small` confirmed a `+0.0165` OOF F1-macro gain (`0.7543` with KD `0.5` vs `0.7378` with KD `0.0`).
+- `trf_tiny` (`int8_dyn`, `s=15`) was preserved in DVC as the ultra-light artifact for future ESP32-S3 deployment (DS1 OOF `0.753`, `stress_s_ref` `0.715`, `maj_S` `V_FP` `196`).
+- `tcn_small` (`DS1 OOF 0.684`, `s_ref 0.594`) and an RR-only student dropping the 51 morph/template features (class `S` F1 `0.515`, `AP-S 0.560` on DS2) were rejected.
+
+Locked DS2 Pareto comparison (1-thread CPU latency measured end-to-end on DS1 record `101`, `1,862` non-paced beats, using the fast NumPy array preprocessing path):
+
+| Variant | Role | Params | Size | DS1 OOF | DS2 F1-macro (N/S/V) | AP-S / AP-V | 1-thread CPU (prep + neural) | Speedup |
+|---------|------|-------:|-----:|--------:|----------------------|-------------|-----------------------------:|--------:|
+| `WaveSeq-Transformer` 5-fold PyTorch (`s=1`) | Teacher | 1,052,775 | 5,179.5 KB | 0.789 | 0.844 (0.980/0.674/0.879) | 0.765 / 0.941 | 3,411.5 ms (48.7 + 3,331.1) | 1.0x |
+| **`trf_med` ONNX `int8_dyn` (`s=15`)** | **API default** | **98,419** | **238.9 KB** | **0.780** | **0.848 (0.977/0.727/0.840)** | **0.779 / 0.936** | **132.9 ms (53.0 + 73.0)** | **25.7x** |
+| `trf_tiny` ONNX `int8_dyn` (`s=15`) | Edge / ESP32-S3 | 14,663 | 75.7 KB | 0.753 | 0.858 (0.977/0.764/0.831) | 0.813 / 0.935 | 81.7 ms (47.7 + 34.8) | 41.7x |
+
+The API runs entirely on `onnxruntime` with no PyTorch dependency (`requirements_api.txt`). The original 5-fold PyTorch teacher stays tracked in DVC (`src/saved_models/wave_seq_transformer`) and can still be served by overriding `HEARTWAVEML_MODEL_PATH` or `serving.model_path` in `config.yaml`.
+
 ## Evaluation methodology
 
 The dataset is split **patient-wise** (the inter-patient paradigm): all
@@ -114,15 +134,14 @@ than an intra-patient split.
 There are three ways to run **HeartWaveML**:
 
 ### 1️⃣ Run only the API (via Docker)
-If you only need the API, simply pull the [Docker image](https://hub.docker.com/r/josegm61/heartwaveml/tags) (<800MB):
+If you only need the API, simply pull the [Docker image](https://hub.docker.com/r/josegm61/heartwaveml/tags) (lightweight `onnxruntime` runtime, no PyTorch):
 
 ```bash
 docker pull josegm61/heartwaveml:latest
 docker run -p 8000:8000 josegm61/heartwaveml:latest
 ```
 
-The API will be running on http://localhost:8000
-You can open `web/index.html` in your browser to interact with it. You can also see every endpoint at the [Swagger UI](http://localhost:8000/docs)
+The API serves the distilled `trf_med` ONNX INT8 model by default on http://localhost:8000 (override with `HEARTWAVEML_MODEL_PATH` if you mount another artifact). You can open `web/index.html` in your browser to interact with it or check every endpoint at the [Swagger UI](http://localhost:8000/docs).
 
 ### 2️⃣ Use pretrained models and datasets (via DVC)
 If you want to use the trained models and datasets:
@@ -228,16 +247,17 @@ HeartWaveML/
 │   │   ├── patient_features.py   # Patient-relative, template, and waveform transforms
 │   │   └── splitter.py           # Inter-patient DS1/DS2 split (de Chazal)
 │   ├── models/                   # PyTorch architectures (incl. wave_seq.py), datasets, losses, engine, factory
-│   ├── training/                 # Training & eval (cv_wave_seq.py, cv_seq.py, stress_ds1.py, eval_ds2.py, train_*.py)
+│   ├── training/                 # Training, distillation, ONNX export & eval (cv_wave_seq.py, distill_wave_seq.py, export_onnx.py, benchmark_compression.py, eval_compression_ds2.py, stress_ds1.py, eval_ds2.py, train_*.py)
 │   ├── tuning/                   # Hyperparameter tuning (tuner.py + tune_xgb.py)
 │   ├── pipelines/
 │   │   └── model_pipeline.py     # ClearML PipelineController (train -> evaluate, optional --tune)
-│   ├── saved_models/             # Trained models (tracked in DVC)
-│   ├── api.py                    # API to serve the model
+│   ├── saved_models/             # Trained and ONNX models (tracked in DVC)
+│   ├── api.py                    # FastAPI server
 │   ├── config.py                 # Loads config.yaml
 │   ├── evaluate.py               # Model evaluation
+│   ├── onnx_runner.py            # PyTorch-free ONNX Runtime runner and strided tile planner
 │   ├── pipeline.py               # Local CLI for data/tune/train/run/evaluate/serve
-│   ├── predict.py                # Run predictions on new data
+│   ├── predict.py                # Prediction entrypoint (ONNX default + PyTorch compat)
 │   ├── preprocessing.py          # Data preprocessing functions
 │   └── utils.py                  # Helper functions (filters, class weights, Telegram)
 ├── tests/                        # pytest suite (invariants, API, predict)
@@ -342,10 +362,9 @@ single-machine and multi-machine setup.
 
 ## Next Steps
 
-Now that the inter-patient `f1_macro >= 0.80` target is met, the roadmap shifts from accuracy to efficiency and real-world deployment:
+Model compression and PyTorch-free ONNX Runtime serving are now complete (`trf_med` INT8 powers the API by default; `trf_tiny` INT8 is tracked in DVC for edge deployment). The remaining milestone is physical hardware prototyping:
 
-- **Model compression and faster inference**: profile end-to-end preprocessing and inference latency, distill the 5-fold `WaveSeq-Transformer` ensemble into a single compact student model while preserving inter-patient `f1_macro`, and export to quantized ONNX (FP32/INT8) to cut model size, memory footprint, and container weight.
-- **Physical hardware prototype (ESP32 + AD8232)**: capture live 360 Hz single-lead ECG with a battery-powered ESP32 and an AD8232 front-end, validating real-time classification first via wireless streaming to the compressed pipeline and then running a compact INT8 distilled model directly on an ESP32-S3 (TFLite Micro / ESP-DL) as a technical prototype (not a medical diagnostic tool).
+- **Physical hardware prototype (ESP32-S3 + AD8232)**: capture live 360 Hz single-lead ECG with a battery-powered ESP32-S3 and an AD8232 front-end, validating real-time classification first via wireless streaming to the compressed API/pipeline and then exporting `trf_tiny` (`14,663` params, `~15 KB` INT8 weights) to TFLite Micro / ESP-DL on-device as a technical prototype (not a medical diagnostic tool).
 
 ## Citation
 
