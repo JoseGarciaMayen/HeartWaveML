@@ -93,7 +93,11 @@ Locked DS2 Pareto comparison (1-thread CPU latency measured end-to-end on DS1 re
 | **`trf_med` ONNX `int8_dyn` (`s=15`)** | **API default** | **98,419** | **238.9 KB** | **0.780** | **0.848 (0.977/0.727/0.840)** | **0.779 / 0.936** | **132.9 ms (53.0 + 73.0)** | **25.7x** |
 | `trf_tiny` ONNX `int8_dyn` (`s=15`) | Edge / ESP32-S3 | 14,663 | 75.7 KB | 0.753 | 0.858 (0.977/0.764/0.831) | 0.813 / 0.935 | 81.7 ms (47.7 + 34.8) | 41.7x |
 
-The API runs entirely on `onnxruntime` with no PyTorch dependency (`requirements_api.txt`). The original 5-fold PyTorch teacher stays tracked in DVC (`src/saved_models/wave_seq_transformer`) and can still be served by overriding `HEARTWAVEML_MODEL_PATH` or `serving.model_path` in `config.yaml`.
+The API runs entirely on `onnxruntime` with no PyTorch dependency (`requirements_api.txt`), cutting both container size and end-to-end serving latency:
+- **Docker image size** (compressed registry content size): `769.8 MB` (original TensorFlow) -> `368.1 MB` (PyTorch CPU 5-fold) -> **`190 MB`** (`onnxruntime` INT8 `trf_med`, `836 MB` on disk), `48%` smaller than the PyTorch image and `75%` smaller than the original.
+- **End-to-end Docker `/predict` latency**: `1,906.9 ms -> 237.9 ms` (`8.0x` faster, `~0.13 ms/beat`) on a `1,780`-beat CSV upload including HTTP transfer, CSV parsing, and JSON serialization.
+
+The original 5-fold PyTorch teacher stays tracked in DVC (`src/saved_models/wave_seq_transformer`) and can still be served by overriding `HEARTWAVEML_MODEL_PATH` or `serving.model_path` in `config.yaml`.
 
 ## Evaluation methodology
 
@@ -134,7 +138,7 @@ than an intra-patient split.
 There are three ways to run **HeartWaveML**:
 
 ### 1️⃣ Run only the API (via Docker)
-If you only need the API, simply pull the [Docker image](https://hub.docker.com/r/josegm61/heartwaveml/tags) (lightweight `onnxruntime` runtime, no PyTorch):
+If you only need the API, simply pull the [Docker image](https://hub.docker.com/r/josegm61/heartwaveml/tags) (`190 MB` compressed `onnxruntime` image, no PyTorch):
 
 ```bash
 docker pull josegm61/heartwaveml:latest
