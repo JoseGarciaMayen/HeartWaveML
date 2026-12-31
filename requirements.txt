@@ -16,4 +16,5 @@ psutil==5.9.6
 optuna==4.4.0
 xgboost==3.0.4
 dvc-s3==3.3.0
+pathspec==0.12.1  # pinned for dvc 3.62 compatibility
 torch==2.14.1
