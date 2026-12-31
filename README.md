@@ -338,6 +338,13 @@ on another, `cnn_mlp` on your own laptop, all reporting to the same server.
 See [`docs/DISTRIBUTED_TUNING.md`](docs/DISTRIBUTED_TUNING.md) for the full
 single-machine and multi-machine setup (including screenshots of it running).
 
+## Next Steps
+
+Now that the inter-patient `f1_macro >= 0.80` target is met, the roadmap shifts from accuracy to efficiency and real-world deployment:
+
+- **Model compression and faster inference**: profile end-to-end preprocessing and inference latency, distill the 5-fold `WaveSeq-Transformer` ensemble into a single compact student model while preserving inter-patient `f1_macro`, and export to quantized ONNX (FP32/INT8) to cut model size, memory footprint, and container weight.
+- **Physical hardware prototype (ESP32 + AD8232)**: capture live 360 Hz single-lead ECG with a battery-powered ESP32 and an AD8232 front-end, validating real-time classification first via wireless streaming to the compressed pipeline and then running a compact INT8 distilled model directly on an ESP32-S3 (TFLite Micro / ESP-DL) as a technical prototype (not a medical diagnostic tool).
+
 ## Citation
 
 ```

@@ -167,3 +167,19 @@ every legacy baseline, while `WaveSeq-Transformer`'s stronger DS1 stress
 scores reflected directly in its much higher DS2 `F1-S` and `F1-macro`.
 All five legacy baselines remain registered in `src/evaluate.py` and
 `src/saved_models/metrics/metrics.json` for direct comparison.
+
+## 12. Next steps: compression and edge deployment
+
+With the inter-patient `f1_macro >= 0.80` goal reached (`0.844` on DS2), the
+next phase focuses on making the pipeline small and fast enough for real-time
+edge use:
+
+- **Compress without losing performance**: benchmark end-to-end latency
+  (preprocessing vs 5-fold inference), distill the 5-fold ensemble into a
+  single compact student model, and export to quantized ONNX (INT8) while
+  tracking a Pareto frontier of DS2 `f1_macro` vs latency and size.
+- **Physical device prototype (ESP32 + AD8232)**: connect an AD8232 ECG
+  sensor to a battery-powered ESP32 sampling at 360 Hz, validate live beat
+  classification first by streaming to the compressed pipeline and then by
+  deploying a compact INT8 student directly on-device (e.g. ESP32-S3 with
+  TFLite Micro / ESP-DL) as a non-clinical technical prototype.
