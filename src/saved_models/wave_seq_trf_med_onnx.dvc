@@ -1,0 +1,6 @@
+outs:
+- md5: 68625315c5c7460ca1757452dab56887.dir
+  size: 246553
+  nfiles: 3
+  hash: md5
+  path: wave_seq_trf_med_onnx
