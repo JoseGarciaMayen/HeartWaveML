@@ -29,3 +29,15 @@ def test_class_mapping_covers_five_classes():
     assert set(mapping.values()) == {0, 1, 2, 3, 4}
     assert mapping["N"] == 0
     assert mapping["V"] == 2
+
+
+def test_apply_filter_2d_matches_1d_rows():
+    rng = np.random.default_rng(11)
+    batch = rng.normal(size=(8, 187))
+    b, a = get_filter_coeffs(cutoff_freq=40, fs=360)
+
+    filtered_2d = apply_filter(batch, b, a, axis=1)
+    filtered_1d = np.vstack([apply_filter(row, b, a) for row in batch])
+
+    assert filtered_2d.shape == batch.shape
+    assert np.allclose(filtered_2d, filtered_1d, atol=1e-12)

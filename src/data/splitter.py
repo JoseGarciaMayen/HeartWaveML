@@ -1,6 +1,5 @@
 import os
 
-import numpy as np
 import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
@@ -90,10 +89,8 @@ def split_data(path="data/interim/mitbih_combined_records.csv"):
 
     def _filter_samples(X_split):
         X_split = X_split.copy()
-        if sample_cols:
-            X_split[sample_cols] = np.apply_along_axis(
-                apply_filter, axis=1, arr=X_split[sample_cols].values, b=b, a=a
-            )
+        if sample_cols and len(X_split) > 0:
+            X_split[sample_cols] = apply_filter(X_split[sample_cols].to_numpy(), b, a, axis=1)
         return X_split
 
     X_train_filtered = _filter_samples(X_train)

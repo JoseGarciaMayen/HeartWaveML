@@ -65,11 +65,11 @@ def get_filter_coeffs(cutoff_freq=40, fs=360, order=5):
     return b, a
 
 
-def apply_filter(data, b, a):
+def apply_filter(data, b, a, axis=-1):
     """
     Applies a Butterworth filter to the given data.
     """
-    return filtfilt(b, a, data)
+    return filtfilt(b, a, data, axis=axis)
 
 
 def get_class_weights(y_train):

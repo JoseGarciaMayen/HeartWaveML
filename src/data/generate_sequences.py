@@ -50,21 +50,26 @@ def generate_sequences(window: int = WINDOW, out_dir: str = OUT_DIR) -> None:
         split_y = df["class"].values[mask]
         split_record = record.values[mask]
 
-        X_seqs, y_seqs, y_seq_seqs = [], [], []
+        offsets = np.arange(-K, K + 1)[None, :]
+        x_chunks, y_chunks, y_seq_chunks = [], [], []
         for rec in pd.unique(split_record):
-            rec_pos = np.where(split_record == rec)[0]
+            rec_pos = np.flatnonzero(split_record == rec)
             rec_X = split_X[rec_pos]
             rec_y = split_y[rec_pos]
             n = len(rec_X)
-            for i in range(n):
-                idxs = np.clip(np.arange(i - K, i + K + 1), 0, n - 1)
-                X_seqs.append(rec_X[idxs])
-                y_seqs.append(rec_y[i])
-                y_seq_seqs.append(rec_y[idxs])
+            idxs = np.clip(np.arange(n)[:, None] + offsets, 0, n - 1)
+            x_chunks.append(rec_X[idxs])
+            y_chunks.append(rec_y)
+            y_seq_chunks.append(rec_y[idxs])
 
-        X_arr = np.array(X_seqs, dtype=np.float32)
-        y_arr = np.array(y_seqs, dtype=np.int32)
-        y_seq_arr = np.array(y_seq_seqs, dtype=np.int32)
+        if x_chunks:
+            X_arr = np.concatenate(x_chunks, axis=0).astype(np.float32, copy=False)
+            y_arr = np.concatenate(y_chunks, axis=0).astype(np.int32, copy=False)
+            y_seq_arr = np.concatenate(y_seq_chunks, axis=0).astype(np.int32, copy=False)
+        else:
+            X_arr = np.empty((0, window, split_X.shape[1]), dtype=np.float32)
+            y_arr = np.empty((0,), dtype=np.int32)
+            y_seq_arr = np.empty((0, window), dtype=np.int32)
         np.save(f"{out_dir}/{split_name}_X.npy", X_arr)
         np.save(f"{out_dir}/{split_name}_y.npy", y_arr)
         np.save(f"{out_dir}/{split_name}_y_seq.npy", y_seq_arr)
