@@ -63,30 +63,39 @@ stages:
   evaluate:
     cmd: python -m src.evaluate
     deps:
+    - path: data/interim/mitbih_features.csv
+      hash: md5
+      md5: 06346ea0786f377ac405a92068390cfb
+      size: 209448434
     - path: data/processed/feat/mitbih_test_features.csv
       hash: md5
-      md5: 8a02126fbc3d91a57166992467b08f98
-      size: 225261499
+      md5: e82fe2af535605f362d5822a9b328684
+      size: 225142561
     - path: src/evaluate.py
       hash: md5
-      md5: 4533ad0264c8fe852c619d4588b7556d
-      size: 6547
-    - path: src/saved_models/modelCNNMLP.keras
+      md5: 3e71af7baa05fa47e9d07b11814de673
+      size: 13175
+    - path: src/saved_models/modelCNNMLP.pt
       hash: md5
-      md5: 1c90c6e15ed3069c3c9fc8cb9d644c37
-      size: 11186056
-    - path: src/saved_models/modelLSTM.keras
+      md5: b0edcd1b865bac3e862365caf87af175
+      size: 3691559
+    - path: src/saved_models/modelSeq2Seq.pt
       hash: md5
-      md5: f92735dacea17989a9e4cbbcc134581c
-      size: 7238080
-    - path: src/saved_models/modelSeq2Seq.keras
+      md5: 0132e02fd9d2339f6dd96c6dc0178e04
+      size: 2957033
+    - path: src/saved_models/modelTCN.pt
       hash: md5
-      md5: 4d8c62167e720e1b9ffafe11b01bf405
-      size: 8908184
-    - path: src/saved_models/modelTransformer.keras
+      md5: 08dddca7b3f22dd030b9fbeb21a031d6
+      size: 409661
+    - path: src/saved_models/modelTransformer.pt
       hash: md5
-      md5: 307e2340920fb6781081c50121a6c5eb
-      size: 284424
+      md5: 794940c407bb42a67de4f73dcc36b634
+      size: 134027
+    - path: src/saved_models/wave_seq_transformer
+      hash: md5
+      md5: 0861e434f36bd9618288d9a599dda0f2.dir
+      size: 5307459
+      nfiles: 6
   generate_sequences:
     cmd: python -m src.data.generate_sequences
     deps:

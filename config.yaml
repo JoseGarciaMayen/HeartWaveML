@@ -43,53 +43,11 @@ wave_seq:
   s_burst_prob: 0.15
 
 hardware:
-  intra_op_threads: null  # null = auto (os.cpu_count()). CPU compute thread pool.
-  inter_op_threads: 1     # parallel independent ops; keep low, intra_op already saturates cores.
+  xgb_device: "cpu"
 
 # Optuna tuning config. n_trials is the quickest knob to reduce run time.
 # search_space: [min, max] for each hyperparameter.
 tuning:
-  cnn_mlp:
-    n_trials: 30 # 50
-    epochs:   [5, 10] # [25, 50, 75]    # Optuna picks among these options
-    patience: 10              # EarlyStopping patience
-    search_space:
-      l2:            [0.0001, 0.0002]
-      dropout:       [0.0, 0.4]
-      learning_rate: [0.0001, 0.001]
-      gamma:         [0.5, 5.0]
-
-  seq2seq:
-    n_trials: 50
-    search_space:
-      units1:        [32, 128]
-      units2:        [16, 64]
-      dense_units:   [16, 128]
-      dropout:       [0.0, 0.5]
-      learning_rate: [0.0001, 0.01]
-      epochs:        [20, 30, 50]
-
-  transformer:
-    n_trials: 50
-    search_space:
-      d_model:       [32, 64, 128]
-      num_heads:     [2, 4]
-      ff_dim:        [64, 128, 256]
-      num_blocks:    [1, 3]
-      dropout:       [0.0, 0.3]
-      learning_rate: [0.0001, 0.01]
-      epochs:        [20, 30, 50]
-
-  tcn:
-    n_trials: 50
-    search_space:
-      filters:       [32, 64, 128]
-      kernel_size:   [3, 5, 7]
-      num_blocks:    [3, 6]
-      dropout:       [0.0, 0.3]
-      learning_rate: [0.0001, 0.01]
-      epochs:        [20, 30, 50]
-
   xgb:
     n_trials: 30
     search_space:
