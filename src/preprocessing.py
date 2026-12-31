@@ -3,20 +3,24 @@ import threading
 
 import joblib
 import numpy as np
-import pandas as pd
 
 from src.config import SEQUENCES
 from src.data.features import (
     _RR_COLS,
     MORPH_FEATURE_COLS,
-    _compute_rr_features,
+    compute_rr_features_record,
     extract_features_from_beat,
     extract_features_from_beats,
     extract_features_from_dataframe,
 )
 from src.data.patient_features import (
+    TEMPLATE_FEATURE_NAMES,
     build_patient_feature_matrix,
     build_patient_waveforms,
+    compute_record_normalized_waveforms,
+    compute_record_q80_rr_features,
+    compute_record_relative_features,
+    compute_record_template_features,
 )
 from src.data.splitter import (
     CV_RECORDS,
@@ -32,6 +36,7 @@ __all__ = [
     "split_data",
     "preprocess_record",
     "preprocess_wave_record",
+    "preprocess_wave_arrays",
     "DS1_RECORDS",
     "DS2_RECORDS",
     "CV_RECORDS",
@@ -55,30 +60,35 @@ def _get_scaler():
         return _load_scaler_cached()
 
 
+def _extract_arrays_base(
+    waveforms: np.ndarray,
+    r_peaks: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    wf = np.asarray(waveforms, dtype=np.float32)
+    rp = np.asarray(r_peaks, dtype=np.float64)
+    if wf.ndim != 2 or len(wf) == 0:
+        raise ValueError("beats must not be empty")
+    if len(rp) != len(wf):
+        raise ValueError(f"Mismatched lengths: waveforms={len(wf)}, r_peaks={len(rp)}.")
+    if not np.isfinite(wf).all():
+        raise ValueError("Beat signals must contain only finite values.")
+
+    morph = np.nan_to_num(extract_features_from_beats(wf), nan=0.0, posinf=0.0, neginf=0.0).astype(
+        np.float32, copy=False
+    )
+    rr_vals = np.nan_to_num(compute_rr_features_record(rp), nan=0.0, posinf=0.0, neginf=0.0).astype(
+        np.float32, copy=False
+    )
+    x_base = np.concatenate([morph, rr_vals], axis=1)
+    return wf, x_base, list(BASE_FEATURE_COLS)
+
+
 def _extract_record_base(beats: list[dict]) -> tuple[np.ndarray, np.ndarray, list[str]]:
     if len(beats) == 0:
         raise ValueError("beats must not be empty")
-
     waveforms = np.asarray([b["signal"] for b in beats], dtype=np.float32)
-    if not np.isfinite(waveforms).all():
-        raise ValueError("Beat signals must contain only finite values.")
-    morph = np.nan_to_num(
-        extract_features_from_beats(waveforms), nan=0.0, posinf=0.0, neginf=0.0
-    ).astype(np.float32, copy=False)
-
-    rr_input = pd.DataFrame(
-        {
-            "record": ["record"] * len(beats),
-            "beat_center": [b["r_peak_sample"] for b in beats],
-        }
-    )
-    rr_df = (
-        _compute_rr_features(rr_input).reindex(columns=list(_RR_COLS), fill_value=0.0).fillna(0.0)
-    )
-    rr_vals = np.nan_to_num(rr_df.to_numpy(dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
-
-    x_base = np.concatenate([morph, rr_vals], axis=1)
-    return waveforms, x_base, list(BASE_FEATURE_COLS)
+    r_peaks = np.asarray([b["r_peak_sample"] for b in beats], dtype=np.float64)
+    return _extract_arrays_base(waveforms, r_peaks)
 
 
 def preprocess_record(beats: list[dict]) -> np.ndarray:
@@ -98,6 +108,36 @@ def preprocess_record(beats: list[dict]) -> np.ndarray:
     return scaled[idxs].astype(np.float32)
 
 
+def preprocess_wave_arrays(
+    waveforms: np.ndarray,
+    r_peaks: np.ndarray,
+    *,
+    feature_mode: str = "patient_rel_q80_clean",
+    wave_mode: str = "raw",
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Build patient-normalized waveforms (n, C, 187) and tabular features (n, F) from arrays."""
+    wf, x_base, base_cols = _extract_arrays_base(waveforms, r_peaks)
+    if wave_mode == "raw" and feature_mode == "patient_rel_q80_clean":
+        x_wave = compute_record_normalized_waveforms(wf, wave_mode="raw")
+        n_morph = len(MORPH_FEATURE_COLS)
+        x_morph_rel = compute_record_relative_features(x_base[:, :n_morph])
+        x_tmpl = compute_record_template_features(wf)
+        x_rr_q80, rr_q80_cols = compute_record_q80_rr_features(
+            x_base, base_cols, soft_log=True, self_center_bg=True
+        )
+        feat_cols = (
+            [f"{c}_rel" for c in MORPH_FEATURE_COLS] + list(TEMPLATE_FEATURE_NAMES) + rr_q80_cols
+        )
+        return x_wave, np.concatenate([x_morph_rel, x_tmpl, x_rr_q80], axis=1), feat_cols
+
+    records = np.full(len(wf), "record", dtype=str)
+    x_wave = build_patient_waveforms(wf, records, wave_mode=wave_mode)
+    x_tab, feat_cols = build_patient_feature_matrix(
+        x_base, wf, records, base_cols, feature_mode=feature_mode
+    )
+    return x_wave, x_tab, feat_cols
+
+
 def preprocess_wave_record(
     beats: list[dict],
     *,
@@ -105,10 +145,10 @@ def preprocess_wave_record(
     wave_mode: str = "raw",
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Builds patient-normalized waveforms (n, C, 187) and tabular features (n, F)."""
-    waveforms, x_base, base_cols = _extract_record_base(beats)
-    records = np.full(len(beats), "record", dtype=str)
-    x_wave = build_patient_waveforms(waveforms, records, wave_mode=wave_mode)
-    x_tab, feat_cols = build_patient_feature_matrix(
-        x_base, waveforms, records, base_cols, feature_mode=feature_mode
+    if len(beats) == 0:
+        raise ValueError("beats must not be empty")
+    waveforms = np.asarray([b["signal"] for b in beats], dtype=np.float32)
+    r_peaks = np.asarray([b["r_peak_sample"] for b in beats], dtype=np.float64)
+    return preprocess_wave_arrays(
+        waveforms, r_peaks, feature_mode=feature_mode, wave_mode=wave_mode
     )
-    return x_wave, x_tab, feat_cols
