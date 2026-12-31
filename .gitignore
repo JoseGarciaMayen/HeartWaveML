@@ -3,6 +3,7 @@ data/interim/*
 !data/interim/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
+data/external/
 mit-bih-arrhythmia-database-1.0.0/
 .ipynb_checkpoints/
 src/saved_models/?*
