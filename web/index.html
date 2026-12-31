@@ -265,7 +265,7 @@
         <div class="upload-icon">📁</div>
         <h3>Load ECG File</h3>
         <p>Drag and drop or select a file to upload</p>
-        <input type="file" id="fileInput" class="file-input" accept=".csv,.txt,.json" />
+        <input type="file" id="fileInput" class="file-input" accept=".csv,.txt" />
         <button class="upload-btn" onclick="document.getElementById('fileInput').click()">
           Select File
         </button>
@@ -331,7 +331,12 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
       2: "Ventricular ectopic beat (V)",
     };
 
-    let ecgChart = null;
+    let loadedRPeaks = null;
+    const signalDataEl = document.getElementById("signalData");
+    const predictBtn = document.querySelector(".predict-btn");
+    signalDataEl.addEventListener("input", () => {
+      loadedRPeaks = null;
+    });
 
     const uploadSection = document.getElementById("uploadSection");
     const fileInput = document.getElementById("fileInput");
@@ -362,13 +367,21 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
 
     function handleFile(file) {
       const fileInfo = document.getElementById("fileInfo");
-      fileInfo.innerHTML = `
-                      <strong>Loaded file:</strong> ${file.name}<br>
-                      <strong>Size:</strong> ${(file.size / 1024).toFixed(
-        2
-      )} KB<br>
-                      <strong>Type:</strong> ${file.type || "text/plain"}
-                  `;
+      fileInfo.replaceChildren();
+      const entries = [
+        ["Loaded file:", file.name],
+        ["Size:", `${(file.size / 1024).toFixed(2)} KB`],
+        ["Type:", file.type || "text/plain"],
+      ];
+      entries.forEach(([label, value], idx) => {
+        const strong = document.createElement("strong");
+        strong.textContent = label;
+        fileInfo.appendChild(strong);
+        fileInfo.appendChild(document.createTextNode(` ${value}`));
+        if (idx < entries.length - 1) {
+          fileInfo.appendChild(document.createElement("br"));
+        }
+      });
       fileInfo.style.display = "block";
 
       const reader = new FileReader();
@@ -379,51 +392,102 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
       reader.readAsText(file);
     }
 
+    function parseNumericRow(line) {
+      return line
+        .split(/[,;\t]/)
+        .map((v) => v.trim())
+        .filter((v) => v.length > 0)
+        .map((v) => Number(v))
+        .filter((v) => Number.isFinite(v));
+    }
+
     function parseFileContent(content, filename) {
       try {
-        let allSignals = [];
-
-        if (filename.endsWith(".csv") || filename.endsWith(".txt")) {
-          const lines = content.split("\n");
-          for (const line of lines) {
-            if (line.trim()) {
-              const values = line
-                .split(/[,;\t]/)
-                .map((v) => parseFloat(v.trim()));
-              allSignals.push(...values.filter((v) => !isNaN(v)));
-            }
-          }
-        } else {
+        const lower = (filename || "").toLowerCase();
+        if (!lower.endsWith(".csv") && !lower.endsWith(".txt")) {
           showError(
             "Unsupported file format. Please upload CSV or TXT files."
           );
           return;
         }
 
-        if (allSignals.length > 0) {
-          const signalLength = BEAT_LENGTH;
-          const separatedSignals = [];
+        const lines = content.split(/\r?\n/).filter((line) => line.trim().length > 0);
+        if (lines.length === 0) {
+          showError("Valid ECG signal data not found in the file.");
+          return;
+        }
 
-          for (let i = 0; i < allSignals.length; i += signalLength) {
-            const signal = allSignals.slice(i, i + signalLength);
-            if (signal.length === signalLength) {
-              separatedSignals.push(signal);
+        const firstTokens = lines[0].split(/[,;\t]/).map((v) => v.trim());
+        const hasHeader = firstTokens.some((tok) => tok.length > 0 && !Number.isFinite(Number(tok)));
+        let sampleIndices = null;
+        let beatCenterIdx = -1;
+        let dataLines = lines;
+
+        if (hasHeader) {
+          const lowerHeaders = firstTokens.map((h) => h.toLowerCase());
+          const foundSamples = lowerHeaders
+            .map((h, i) => (h.startsWith("sample_") ? i : -1))
+            .filter((i) => i >= 0);
+          if (foundSamples.length >= BEAT_LENGTH) {
+            sampleIndices = foundSamples.slice(0, BEAT_LENGTH);
+          }
+          beatCenterIdx = lowerHeaders.indexOf("beat_center");
+          dataLines = lines.slice(1);
+        }
+
+        const separatedSignals = [];
+        const parsedRPeaks = [];
+        let rowMode = false;
+
+        for (const line of dataLines) {
+          if (sampleIndices) {
+            rowMode = true;
+            const tokens = line.split(/[,;\t]/).map((v) => v.trim());
+            const vals = sampleIndices.map((idx) => Number(tokens[idx]));
+            if (vals.length === BEAT_LENGTH && vals.every((v) => Number.isFinite(v))) {
+              separatedSignals.push(vals);
+              if (beatCenterIdx >= 0) {
+                const peak = Number(tokens[beatCenterIdx]);
+                if (Number.isInteger(peak) && peak >= 0) {
+                  parsedRPeaks.push(peak);
+                }
+              }
+            }
+          } else {
+            const vals = parseNumericRow(line);
+            if (vals.length >= BEAT_LENGTH) {
+              rowMode = true;
+              separatedSignals.push(vals.slice(0, BEAT_LENGTH));
             }
           }
-
-          if (separatedSignals.length > 0) {
-            const formattedText = separatedSignals
-              .map((signal) => `[${signal.join(",")}]`)
-              .join(", ");
-
-            document.getElementById("signalData").value = formattedText;
-            visualizeSignal(separatedSignals);
-          } else {
-            showError("No complete signals of 187 samples found.");
-          }
-        } else {
-          showError("Valid ECG signal data not found in the file.");
         }
+
+        if (!rowMode) {
+          const allSignals = [];
+          for (const line of dataLines) {
+            allSignals.push(...parseNumericRow(line));
+          }
+          for (let i = 0; i + BEAT_LENGTH <= allSignals.length; i += BEAT_LENGTH) {
+            separatedSignals.push(allSignals.slice(i, i + BEAT_LENGTH));
+          }
+        }
+
+        if (separatedSignals.length === 0) {
+          showError("No complete signals of 187 finite samples found.");
+          return;
+        }
+
+        const peaksValid =
+          parsedRPeaks.length === separatedSignals.length &&
+          parsedRPeaks.every((p, i) => i === 0 || p >= parsedRPeaks[i - 1]);
+        loadedRPeaks = peaksValid ? parsedRPeaks : null;
+
+        const formattedText = separatedSignals
+          .map((signal) => `[${signal.join(",")}]`)
+          .join(", ");
+
+        signalDataEl.value = formattedText;
+        visualizeSignal(separatedSignals);
       } catch (error) {
         showError("Error parsing file: " + error.message);
       }
@@ -447,8 +511,6 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
       });
       ecgCharts = [];
 
-      let labels = [];
-
       const segmentSize = 10;
       const segments = [];
 
@@ -461,9 +523,10 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
       segments.slice(0, maxCharts).forEach((segment, index) => {
         if (!contexts[index]) return;
 
-        const startSample = index * segmentSize + 1;
-        let segmentLabels = [];
-        for (let i = 0; i < segment.length * 187; i++) {
+        const totalSamples = segment.length * BEAT_LENGTH;
+        const startSample = index * segmentSize * BEAT_LENGTH + 1;
+        const segmentLabels = [];
+        for (let i = 0; i < totalSamples; i++) {
           segmentLabels.push(startSample + i);
         }
 
@@ -473,8 +536,7 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
             labels: segmentLabels,
             datasets: [
               {
-                label: `ECG Segment ${index + 1} (Samples ${startSample}-${startSample + segment.length - 1
-                  })`,
+                label: `ECG Segment ${index + 1} (Samples ${startSample}-${startSample + totalSamples - 1})`,
                 data: segment.flat(),
                 borderColor: "#667eea",
                 backgroundColor: "rgba(102, 126, 234, 0.1)",
@@ -521,29 +583,68 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
       document.getElementById("chartSection").classList.add("show");
     }
 
+    function formatApiError(data, responseStatus) {
+      if (data && Array.isArray(data.detail)) {
+        return data.detail
+          .map((item) => {
+            const loc = Array.isArray(item.loc) ? item.loc.join(".") : "";
+            const msg = item.msg || String(item);
+            return loc ? `${loc}: ${msg}` : msg;
+          })
+          .join("; ");
+      }
+      if (data && typeof data.detail === "string") {
+        return data.detail;
+      }
+      return `HTTP ${responseStatus} error during prediction`;
+    }
+
     // The whole recording is sent in one request; the server computes RR
     // features over the full recording (matching training exactly) and
     // internally slides a 45-beat window per beat, so no client-side
-    // windowing is needed anymore.
+    // windowing is needed anymore. Uses CSV beat_center timestamps when
+    // available, falling back to uniform 300-sample spacing for plain inputs.
     async function classifyRecording(signals) {
+      const hasRealPeaks =
+        Array.isArray(loadedRPeaks) && loadedRPeaks.length === signals.length;
       const beats = signals.map((signal, i) => ({
         signal,
-        r_peak_sample: i * 300,
+        r_peak_sample: hasRealPeaks ? loadedRPeaks[i] : i * 300,
       }));
-      const response = await fetch(`${API_URL}/predict`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ beats }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.detail || "Error en la predicción");
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 30000);
+      try {
+        const response = await fetch(`${API_URL}/predict`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ beats }),
+          signal: controller.signal,
+        });
+        let data = null;
+        try {
+          data = await response.json();
+        } catch (_) {
+          data = null;
+        }
+        if (!response.ok) {
+          throw new Error(formatApiError(data, response.status));
+        }
+        if (!data) {
+          throw new Error("Invalid JSON response from server");
+        }
+        return data;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          throw new Error("Request timed out after 30 seconds");
+        }
+        throw err;
+      } finally {
+        clearTimeout(timeoutId);
       }
-      return data;
     }
 
     async function predictECG() {
-      const signalText = document.getElementById("signalData").value.trim();
+      const signalText = signalDataEl.value.trim();
 
       if (!signalText) {
         showError("Please input ECG signal data.");
@@ -555,29 +656,31 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
 
         if (signalText.includes("[") && signalText.includes("]")) {
           const listMatches = signalText.match(/\[[^\[\]]*\]/g);
-          if (listMatches && listMatches.length > 0) {
-            signals = listMatches.map((listStr) => {
-              const cleanStr = listStr.replace(/[\[\]]/g, "");
-              return cleanStr
-                .split(",")
-                .map((v) => parseFloat(v.trim()))
-                .filter((v) => !isNaN(v));
-            });
+          if (!listMatches || listMatches.length === 0) {
+            showError("Please input ECG signal data with the correct format.");
+            return;
+          }
 
-            for (let i = 0; i < signals.length; i++) {
-              if (signals[i].length !== BEAT_LENGTH) {
-                showError(
-                  `Signal ${i + 1} must have ${BEAT_LENGTH} samples, found ${signals[i].length
-                  }`
-                );
-                return;
-              }
-            }
+          signals = listMatches.map((listStr) => {
+            const cleanStr = listStr.replace(/[\[\]]/g, "");
+            return cleanStr
+              .split(",")
+              .map((v) => v.trim())
+              .filter((v) => v.length > 0)
+              .map((v) => Number(v))
+              .filter((v) => Number.isFinite(v));
+          });
+
+          if (signals.length === 0) {
+            showError("No valid ECG signals found.");
+            return;
           }
 
           for (let i = 0; i < signals.length; i++) {
             if (signals[i].length !== BEAT_LENGTH) {
-              showError(`Signal ${i + 1} must have ${BEAT_LENGTH} samples`);
+              showError(
+                `Signal ${i + 1} must have ${BEAT_LENGTH} finite samples, found ${signals[i].length}`
+              );
               return;
             }
           }
@@ -587,6 +690,7 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
             return;
           }
 
+          predictBtn.disabled = true;
           document.getElementById("loading").style.display = "block";
           document.getElementById("results").classList.remove("show");
           document.getElementById("error").style.display = "none";
@@ -618,6 +722,7 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
       } catch (error) {
         showError("Error: " + error.message);
       } finally {
+        predictBtn.disabled = false;
         document.getElementById("loading").style.display = "none";
       }
     }
@@ -645,11 +750,12 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
     const EXAMPLE_BEAT_COUNT = 60; // > server's internal 45-beat window, demos a full recording
 
     function loadExample() {
+      loadedRPeaks = null;
       const exampleData = [];
       for (let i = 0; i < EXAMPLE_BEAT_COUNT; i++) {
         exampleData.push(generateSyntheticBeat(i * 0.3));
       }
-      document.getElementById("signalData").value = exampleData
+      signalDataEl.value = exampleData
         .map((signal) => `[${signal.join(",")}]`)
         .join(", ");
       visualizeSignal(exampleData);
