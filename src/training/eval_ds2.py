@@ -28,7 +28,7 @@ from src.models.engine import (
     predict_logits,
     resolve_device,
 )
-from src.models.factory import load_model
+from src.models.factory import build_model
 
 CLASS_NAMES: tuple[str, str, str] = ("N", "S", "V")
 
@@ -39,8 +39,11 @@ def _softmax(logits: np.ndarray) -> np.ndarray:
     return e / np.sum(e, axis=1, keepdims=True)
 
 
-def _validate_fold_metadata(ckpt_paths: list[Path]) -> tuple[str, str, str, int, list[str]]:
+def _validate_fold_metadata(
+    ckpt_paths: list[Path],
+) -> tuple[str, str, str, int, list[str], list[dict | None]]:
     signature: tuple[str, str, str, int, tuple[str, ...]] | None = None
+    payloads: list[dict | None] = []
     for path in ckpt_paths:
         payload = load_checkpoint(path, device="cpu")
         extra = payload.get("extra", {})
@@ -65,9 +68,10 @@ def _validate_fold_metadata(ckpt_paths: list[Path]) -> tuple[str, str, str, int,
                 f"Inconsistent fold metadata in {path}: expected {signature[:4]}, "
                 f"got {cur_sig[:4]}."
             )
+        payloads.append(payload)
 
     assert signature is not None
-    return signature[0], signature[1], signature[2], signature[3], list(signature[4])
+    return signature[0], signature[1], signature[2], signature[3], list(signature[4]), payloads
 
 
 def predict_fold_ensemble_ds2(
@@ -85,7 +89,9 @@ def predict_fold_ensemble_ds2(
     if not ckpt_paths:
         raise FileNotFoundError(f"No fold checkpoints found under {root / 'folds'}.")
 
-    model_type, feature_mode, wave_mode, window, expected_cols = _validate_fold_metadata(ckpt_paths)
+    model_type, feature_mode, wave_mode, window, expected_cols, payloads = _validate_fold_metadata(
+        ckpt_paths
+    )
     is_wave = model_type == "wave_seq"
     cache_key = (is_wave, feature_mode, wave_mode, str(interim_path) if interim_path else "")
 
@@ -119,10 +125,15 @@ def predict_fold_ensemble_ds2(
 
     fold_logits_list: list[np.ndarray] = []
     fold_f1s: list[float] = []
-    for path in ckpt_paths:
-        model, payload = load_model(path, device=target_device)
+    for idx, (path, payload) in enumerate(zip(ckpt_paths, payloads, strict=True)):
+        assert payload is not None
+        model = build_model(payload["model_type"], payload["config"])
+        model.load_state_dict(payload["model_state_dict"])
+        model.to(target_device)
+        model.eval()
         extra = payload["extra"]
         X_scaled = apply_saved_scaler(X_tab, extra)
+        payloads[idx] = None
 
         if is_wave:
             assert X_wave is not None

@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 from sklearn.preprocessing import StandardScaler
 
+import src.training.eval_ds2 as eval_ds2
 from src.data.splitter import DS1_RECORDS, DS2_RECORDS
 from src.models.engine import save_checkpoint
 from src.models.factory import build_model
@@ -214,3 +215,53 @@ def test_print_ds2_report_sorts_records_by_abnormal_beats(capsys):
     assert "[per-record S/V breakdown for m1]" in out
     rec_lines = [line.strip() for line in out.splitlines() if ": S=" in line]
     assert [line.split(":", 1)[0] for line in rec_lines] == ["102", "100", "101"]
+
+
+def test_predict_fold_ensemble_loads_each_checkpoint_once(tmp_path, monkeypatch):
+    csv_path = tmp_path / "synthetic_full.csv"
+    _write_synthetic_ds1_ds2_csv(csv_path, n_base=4, sig_len=32)
+
+    model_dir = tmp_path / "tf_2fold"
+    cfg = {
+        "n_features": 4,
+        "d_model": 8,
+        "num_heads": 2,
+        "ff_dim": 16,
+        "num_blocks": 1,
+        "dropout": 0.1,
+        "num_classes": 3,
+    }
+    ds1_recs = sorted(DS1_RECORDS)
+    for fold in range(2):
+        model = build_model("transformer", cfg)
+        save_checkpoint(
+            model_dir / "folds" / f"fold_{fold}.pt",
+            model,
+            model_type="transformer",
+            config=cfg,
+            best_f1_macro=0.5,
+            epoch=1,
+            extra={
+                "fold": fold,
+                "train_records": [ds1_recs[0]],
+                "val_records": [ds1_recs[1]],
+                "feature_mode": "base",
+                "feature_cols": ["f0", "f1", "f2", "f3"],
+                "window": 5,
+                "scaler_mean": [0.0, 0.0, 0.0, 0.0],
+                "scaler_scale": [1.0, 1.0, 1.0, 1.0],
+            },
+        )
+
+    orig_load = eval_ds2.load_checkpoint
+    calls = []
+
+    def spy_load(path, device="cpu"):
+        calls.append(str(path))
+        return orig_load(path, device=device)
+
+    monkeypatch.setattr(eval_ds2, "load_checkpoint", spy_load)
+
+    predict_fold_ensemble_ds2(model_dir, interim_path=csv_path, device="cpu", use_amp=False)
+
+    assert len(calls) == 2
