@@ -7,7 +7,10 @@ DEFAULT_EVAL_MODEL = "all"
 
 
 def _train_wave_seq_transformer():
+    from pathlib import Path
+
     from src.config import WAVE_SEQ
+    from src.evaluate import CANDIDATES_DIR
     from src.training.cv_wave_seq import run_wave_sequence_cv
 
     meta_keys = {
@@ -20,6 +23,8 @@ def _train_wave_seq_transformer():
         "seed",
     }
     params = {k: v for k, v in WAVE_SEQ.items() if k not in meta_keys}
+    prod_dir = Path(str(WAVE_SEQ.get("model_dir", "src/saved_models/wave_seq_transformer")))
+    save_dir = str(Path(CANDIDATES_DIR) / prod_dir.name)
     run_wave_sequence_cv(
         temporal_type=str(WAVE_SEQ.get("temporal_type", "transformer")),
         feature_mode=str(WAVE_SEQ.get("feature_mode", "patient_rel_q80_clean")),
@@ -28,7 +33,7 @@ def _train_wave_seq_transformer():
         n_splits=int(WAVE_SEQ.get("n_splits", 5)),
         seed=int(WAVE_SEQ.get("seed", 42)),
         params=params,
-        save_dir=str(WAVE_SEQ.get("model_dir", "src/saved_models/wave_seq_transformer")),
+        save_dir=save_dir,
         save_folds=True,
     )
 
@@ -131,8 +136,10 @@ def evaluate(model_key: str = DEFAULT_EVAL_MODEL):
             raise SystemExit(
                 f"'{model_key}' not in EVAL_CONFIG. Choose from: {', '.join(ev.EVAL_CONFIG)}"
             )
+        cv_f1 = ev.promote_candidate(model_key)
         test_res = ev.evaluate_model(model_key, split="test")
-        cv_f1 = ev.evaluate_model(model_key, split="cv")["f1_macro"]
+        if cv_f1 is None:
+            cv_f1 = ev.evaluate_model(model_key, split="cv")["f1_macro"]
         ev.update_metrics_file(model_key, test_res, cv_f1)
 
 

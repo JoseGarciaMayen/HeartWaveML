@@ -104,3 +104,46 @@ def test_evaluate_single_updates_metrics(monkeypatch):
         ("eval", "wave_seq_transformer", "cv"),
         ("update", "wave_seq_transformer", {"f1_macro": 0.84}, 0.79),
     ]
+
+
+def test_train_wave_seq_saves_to_candidates_dir(monkeypatch):
+    captured = {}
+
+    def fake_run_cv(**kwargs):
+        captured.update(kwargs)
+
+    import src.training.cv_wave_seq as cv_wave_seq
+
+    monkeypatch.setattr(cv_wave_seq, "run_wave_sequence_cv", fake_run_cv)
+
+    pipeline_module._train_wave_seq_transformer()
+
+    assert captured["save_dir"] == "src/saved_models/candidates/wave_seq_transformer"
+    assert captured["save_folds"] is True
+
+
+def test_evaluate_single_reuses_promoted_cv_f1(monkeypatch):
+    calls = []
+
+    def fake_promote(model_key):
+        calls.append(("promote", model_key))
+        return 0.81
+
+    def fake_evaluate_model(model_key, split="test"):
+        calls.append(("eval", model_key, split))
+        return {"f1_macro": 0.84}
+
+    def fake_update(model_key, test_res, cv_f1):
+        calls.append(("update", model_key, test_res, cv_f1))
+
+    monkeypatch.setattr(evaluate_module, "promote_candidate", fake_promote)
+    monkeypatch.setattr(evaluate_module, "evaluate_model", fake_evaluate_model)
+    monkeypatch.setattr(evaluate_module, "update_metrics_file", fake_update)
+
+    pipeline_module.evaluate("wave_seq_transformer")
+
+    assert calls == [
+        ("promote", "wave_seq_transformer"),
+        ("eval", "wave_seq_transformer", "test"),
+        ("update", "wave_seq_transformer", {"f1_macro": 0.84}, 0.81),
+    ]
