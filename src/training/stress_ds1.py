@@ -35,7 +35,7 @@ from src.models.engine import (
     predict_logits,
     resolve_device,
 )
-from src.models.factory import load_model
+from src.models.factory import build_model
 
 CLASS_NAMES: tuple[str, str, str] = ("N", "S", "V")
 
@@ -89,12 +89,23 @@ def build_s_ref_features_and_waveforms(
     *,
     feature_mode: str,
     wave_mode: str,
+    normal_wave: np.ndarray | None = None,
+    normal_tab: np.ndarray | None = None,
+    normal_cols: list[str] | None = None,
+    target_records: set[str] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Build features/waveforms with global record references replaced by the S-beat median."""
-    X_wave = build_patient_waveforms(waveforms, records, wave_mode=wave_mode)
-    X_tab, feat_cols = build_patient_feature_matrix(
-        X_base, waveforms, records, base_cols, feature_mode=feature_mode
-    )
+    if normal_wave is not None:
+        X_wave = np.array(normal_wave, copy=True)
+    else:
+        X_wave = build_patient_waveforms(waveforms, records, wave_mode=wave_mode)
+    if normal_tab is not None and normal_cols is not None:
+        X_tab = np.array(normal_tab, copy=True)
+        feat_cols = list(normal_cols)
+    else:
+        X_tab, feat_cols = build_patient_feature_matrix(
+            X_base, waveforms, records, base_cols, feature_mode=feature_mode
+        )
 
     x_arr = np.asarray(X_base, dtype=np.float32)
     w_arr = np.asarray(waveforms, dtype=np.float32)
@@ -104,6 +115,8 @@ def build_s_ref_features_and_waveforms(
     morph_indices = [i for i, c in enumerate(base_cols) if c not in rr_set]
 
     for rec in pd.unique(rec_arr):
+        if target_records is not None and str(rec) not in target_records:
+            continue
         pos = np.flatnonzero(rec_arr == rec)
         s_local = np.flatnonzero(y_arr[pos] == 1)
         if len(s_local) == 0:
@@ -135,10 +148,14 @@ def build_s_ref_features_and_waveforms(
             s_center = np.median(x_morph_rec[s_local], axis=0)
             x_morph_rel = compute_record_relative_features(x_morph_rec, center=s_center)
             x_tmpl = compute_record_template_features(w_rec, template=s_tmpl_raw)
-            x_rhythm, _ = compute_record_q80_rr_features(
-                x_rec, base_cols, soft_log=use_clean, self_center_bg=use_clean
-            )
-            X_tab[pos] = np.concatenate([x_morph_rel, x_tmpl, x_rhythm], axis=1)
+            if normal_tab is not None and normal_cols is not None:
+                rr_start = x_morph_rel.shape[1] + x_tmpl.shape[1]
+                X_tab[pos, :rr_start] = np.concatenate([x_morph_rel, x_tmpl], axis=1)
+            else:
+                x_rhythm, _ = compute_record_q80_rr_features(
+                    x_rec, base_cols, soft_log=use_clean, self_center_bg=use_clean
+                )
+                X_tab[pos] = np.concatenate([x_morph_rel, x_tmpl, x_rhythm], axis=1)
 
     return X_wave, X_tab, feat_cols
 
@@ -180,13 +197,16 @@ def build_majority_s_strips(
     return X_base[keep_idx], waveforms[keep_idx], y_arr[keep_idx], rec_arr[keep_idx]
 
 
-def _validate_ds1_fold_dir(model_dir: Path) -> tuple[list[Path], str, str, str, int, list[str]]:
+def _validate_ds1_fold_dir(
+    model_dir: Path,
+) -> tuple[list[Path], str, str, str, int, list[str], list[dict | None]]:
     ckpt_paths = sorted((model_dir / "folds").glob("fold_*.pt"))
     if not ckpt_paths:
         raise FileNotFoundError(f"No fold checkpoints found under {model_dir / 'folds'}.")
 
     signature: tuple[str, str, str, int, tuple[str, ...]] | None = None
     seen_val: set[str] = set()
+    payloads: list[dict | None] = []
     for path in ckpt_paths:
         payload = load_checkpoint(path, device="cpu")
         extra = payload.get("extra", {})
@@ -223,9 +243,109 @@ def _validate_ds1_fold_dir(model_dir: Path) -> tuple[list[Path], str, str, str, 
             raise ValueError(
                 f"Inconsistent fold metadata in {path}: expected {signature[:4]}, got {cur_sig[:4]}."
             )
+        payloads.append(payload)
 
     assert signature is not None
-    return ckpt_paths, signature[0], signature[1], signature[2], signature[3], list(signature[4])
+    return (
+        ckpt_paths,
+        signature[0],
+        signature[1],
+        signature[2],
+        signature[3],
+        list(signature[4]),
+        payloads,
+    )
+
+
+def _predict_oof_scenarios(
+    ckpt_paths: list[Path],
+    payloads: list[dict | None],
+    expected_cols: list[str],
+    window: int,
+    scenarios: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]],
+    *,
+    batch_size: int = 256,
+    device: str | None = None,
+    use_amp: bool = True,
+) -> list[np.ndarray]:
+    """Run strictly out-of-fold predictions across scenarios, loading each fold once."""
+    rec_arrs: list[np.ndarray] = []
+    for _, _, _, recs_s, feat_cols_s in scenarios:
+        if list(feat_cols_s) != expected_cols:
+            raise ValueError(
+                f"Feature column mismatch: expected {len(expected_cols)} cols, "
+                f"got {len(feat_cols_s)}."
+            )
+        rec_arr = np.asarray(recs_s, dtype=str)
+        _assert_ds1_only(rec_arr, "OOF prediction input")
+        rec_arrs.append(rec_arr)
+
+    target_device = resolve_device(device)
+    logits_list = [np.zeros((len(sc[2]), 3), dtype=np.float32) for sc in scenarios]
+    covered_list = [np.zeros(len(sc[2]), dtype=bool) for sc in scenarios]
+    center_idx = window // 2
+
+    for idx, (path, payload) in enumerate(zip(ckpt_paths, payloads, strict=True)):
+        assert payload is not None
+        extra = payload["extra"]
+        val_recs = list({str(r) for r in extra["val_records"]})
+        masks = [np.isin(rec_arr, val_recs) for rec_arr in rec_arrs]
+        if not any(bool(m.any()) for m in masks):
+            payloads[idx] = None
+            continue
+
+        model = build_model(payload["model_type"], payload["config"])
+        model.load_state_dict(payload["model_state_dict"])
+        model.to(target_device)
+        model.eval()
+        payloads[idx] = None
+
+        for sc_i, ((xw_s, xt_s, y_s, _, _), rec_arr, mask) in enumerate(
+            zip(scenarios, rec_arrs, masks, strict=True)
+        ):
+            if not mask.any():
+                continue
+            pos = np.flatnonzero(mask)
+            x_scaled = apply_saved_scaler(xt_s[pos], extra)
+            sub_recs = rec_arr[pos]
+            sub_y = y_s[pos]
+            win_idxs = build_record_window_indices(sub_recs, window)
+
+            loader = WaveSeqBatchLoader(
+                xw_s[pos],
+                x_scaled,
+                sub_y,
+                win_idxs,
+                batch_size=int(batch_size),
+                device=target_device,
+                shuffle=False,
+                use_seq_targets=False,
+                stride=1,
+            )
+            fold_logits, fold_y = predict_logits(
+                model,
+                loader,
+                target_device,
+                center_idx=center_idx,
+                dual_input=True,
+                use_amp=use_amp,
+            )
+            if not np.isfinite(fold_logits).all():
+                raise ValueError(f"Non-finite logits produced by {path}.")
+            assert np.array_equal(fold_y, sub_y)
+            logits_list[sc_i][pos] = fold_logits.astype(np.float32, copy=False)
+            covered_list[sc_i][pos] = True
+            del loader
+
+        del model
+        if target_device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    for rec_arr, covered in zip(rec_arrs, covered_list, strict=True):
+        if not covered.all():
+            missing = sorted(set(rec_arr[~covered].tolist()))
+            raise ValueError(f"Records missing from fold validation sets: {missing}.")
+    return logits_list
 
 
 def _predict_oof_from_arrays(
@@ -243,66 +363,18 @@ def _predict_oof_from_arrays(
     use_amp: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run strictly out-of-fold predictions aligned to input rows. Returns (logits, covered_mask)."""
-    if list(feat_cols) != expected_cols:
-        raise ValueError(
-            f"Feature column mismatch: expected {len(expected_cols)} cols, got {len(feat_cols)}."
-        )
-    rec_arr = np.asarray(records, dtype=str)
-    _assert_ds1_only(rec_arr, "OOF prediction input")
-
-    target_device = resolve_device(device)
-    logits_out = np.zeros((len(y), 3), dtype=np.float32)
-    covered = np.zeros(len(y), dtype=bool)
-    center_idx = window // 2
-
-    for path in ckpt_paths:
-        model, payload = load_model(path, device=target_device)
-        extra = payload["extra"]
-        val_recs = {str(r) for r in extra["val_records"]}
-        mask = np.isin(rec_arr, list(val_recs))
-        if not mask.any():
-            del model
-            continue
-
-        pos = np.flatnonzero(mask)
-        X_scaled = apply_saved_scaler(X_tab[pos], extra)
-        sub_recs = rec_arr[pos]
-        sub_y = y[pos]
-        win_idxs = build_record_window_indices(sub_recs, window)
-
-        loader = WaveSeqBatchLoader(
-            X_wave[pos],
-            X_scaled,
-            sub_y,
-            win_idxs,
-            batch_size=int(batch_size),
-            device=target_device,
-            shuffle=False,
-            use_seq_targets=False,
-            stride=1,
-        )
-        fold_logits, fold_y = predict_logits(
-            model,
-            loader,
-            target_device,
-            center_idx=center_idx,
-            dual_input=True,
-            use_amp=use_amp,
-        )
-        if not np.isfinite(fold_logits).all():
-            raise ValueError(f"Non-finite logits produced by {path}.")
-        assert np.array_equal(fold_y, sub_y)
-        logits_out[pos] = fold_logits.astype(np.float32, copy=False)
-        covered[pos] = True
-
-        del model, loader
-        if target_device.type == "cuda":
-            torch.cuda.empty_cache()
-
-    if not covered.all():
-        missing = sorted(set(rec_arr[~covered].tolist()))
-        raise ValueError(f"Records missing from fold validation sets: {missing}.")
-    return logits_out, covered
+    payloads: list[dict | None] = [load_checkpoint(p, device="cpu") for p in ckpt_paths]
+    [logits_out] = _predict_oof_scenarios(
+        ckpt_paths,
+        payloads,
+        expected_cols,
+        window,
+        [(X_wave, X_tab, y, records, feat_cols)],
+        batch_size=batch_size,
+        device=device,
+        use_amp=use_amp,
+    )
+    return logits_out, np.ones(len(y), dtype=bool)
 
 
 def summarize_scenario(
@@ -430,17 +502,16 @@ def evaluate_stress_ds1(
 
     for name, raw_dir in model_specs.items():
         model_dir = Path(raw_dir)
-        ckpt_paths, model_type, feature_mode, wave_mode, window, expected_cols = (
+        ckpt_paths, model_type, feature_mode, wave_mode, window, expected_cols, payloads = (
             _validate_ds1_fold_dir(model_dir)
         )
         key = (feature_mode, wave_mode)
         if key not in cache_normal:
-            cache_normal[key] = (
-                build_patient_waveforms(waveforms, records, wave_mode=wave_mode),
-                *build_patient_feature_matrix(
-                    X_base, waveforms, records, base_cols, feature_mode=feature_mode
-                ),
+            nw = build_patient_waveforms(waveforms, records, wave_mode=wave_mode)
+            nt, nc = build_patient_feature_matrix(
+                X_base, waveforms, records, base_cols, feature_mode=feature_mode
             )
+            cache_normal[key] = (nw, nt, nc)
             cache_s_ref[key] = build_s_ref_features_and_waveforms(
                 X_base,
                 waveforms,
@@ -449,6 +520,10 @@ def evaluate_stress_ds1(
                 base_cols,
                 feature_mode=feature_mode,
                 wave_mode=wave_mode,
+                normal_wave=nw,
+                normal_tab=nt,
+                normal_cols=nc,
+                target_records=set(high_s_recs),
             )
             cache_maj[key] = (
                 build_patient_waveforms(w_maj, recs_maj, wave_mode=wave_mode),
@@ -461,41 +536,22 @@ def evaluate_stress_ds1(
         Xw_s, Xt_s, cols_s = cache_s_ref[key]
         Xw_m, Xt_m, cols_m = cache_maj[key]
 
-        ln, _ = _predict_oof_from_arrays(
+        ln, ls_full, lm = _predict_oof_scenarios(
             ckpt_paths,
+            payloads,
             expected_cols,
             window,
-            Xw_n,
-            Xt_n,
-            y,
-            records,
-            cols_n,
-            batch_size=batch_size,
-            device=device,
-            use_amp=use_amp,
-        )
-        ls_full, _ = _predict_oof_from_arrays(
-            ckpt_paths,
-            expected_cols,
-            window,
-            Xw_s[high_s_mask],
-            Xt_s[high_s_mask],
-            y[high_s_mask],
-            records[high_s_mask],
-            cols_s,
-            batch_size=batch_size,
-            device=device,
-            use_amp=use_amp,
-        )
-        lm, _ = _predict_oof_from_arrays(
-            ckpt_paths,
-            expected_cols,
-            window,
-            Xw_m,
-            Xt_m,
-            y_maj,
-            recs_maj,
-            cols_m,
+            [
+                (Xw_n, Xt_n, y, records, cols_n),
+                (
+                    Xw_s[high_s_mask],
+                    Xt_s[high_s_mask],
+                    y[high_s_mask],
+                    records[high_s_mask],
+                    cols_s,
+                ),
+                (Xw_m, Xt_m, y_maj, recs_maj, cols_m),
+            ],
             batch_size=batch_size,
             device=device,
             use_amp=use_amp,

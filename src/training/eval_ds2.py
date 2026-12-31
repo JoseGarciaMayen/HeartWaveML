@@ -93,20 +93,34 @@ def predict_fold_ensemble_ds2(
         ckpt_paths
     )
     is_wave = model_type == "wave_seq"
-    cache_key = (is_wave, feature_mode, wave_mode, str(interim_path) if interim_path else "")
+    interim_key = str(interim_path) if interim_path else ""
+    tab_key = ("tab", feature_mode, interim_key)
+    wave_key = ("wave", wave_mode, interim_key)
 
-    if cached_datasets is not None and cache_key in cached_datasets:
-        X_wave, X_tab, y, records, feat_cols = cached_datasets[cache_key]
+    if cached_datasets is not None and tab_key in cached_datasets:
+        X_tab, y, records, feat_cols = cached_datasets[tab_key]
+        if is_wave:
+            if wave_key in cached_datasets:
+                X_wave = cached_datasets[wave_key]
+            else:
+                X_wave, _, _, _, _ = load_ds2_wave_dataset(
+                    interim_path, feature_mode=feature_mode, wave_mode=wave_mode
+                )
+                cached_datasets[wave_key] = X_wave
+        else:
+            X_wave = None
     else:
         if is_wave:
             X_wave, X_tab, y, records, feat_cols = load_ds2_wave_dataset(
                 interim_path, feature_mode=feature_mode, wave_mode=wave_mode
             )
+            if cached_datasets is not None:
+                cached_datasets[wave_key] = X_wave
         else:
             X_tab, y, records, feat_cols = load_ds2_dataset(interim_path, feature_mode=feature_mode)
             X_wave = None
         if cached_datasets is not None:
-            cached_datasets[cache_key] = (X_wave, X_tab, y, records, feat_cols)
+            cached_datasets[tab_key] = (X_tab, y, records, feat_cols)
 
     if list(feat_cols) != expected_cols:
         raise ValueError(
@@ -122,6 +136,14 @@ def predict_fold_ensemble_ds2(
     target_device = resolve_device(device)
     win_idxs = build_record_window_indices(records, window)
     center_idx = window // 2
+    wave_dev: torch.Tensor | None = None
+    y_dev: torch.Tensor | None = None
+    win_idxs_dev: torch.Tensor | None = None
+    if is_wave:
+        assert X_wave is not None
+        wave_dev = torch.as_tensor(X_wave, dtype=torch.float32, device=target_device)
+        y_dev = torch.as_tensor(y, dtype=torch.long, device=target_device)
+        win_idxs_dev = torch.as_tensor(win_idxs, dtype=torch.long, device=target_device)
 
     fold_logits_list: list[np.ndarray] = []
     fold_f1s: list[float] = []
@@ -136,12 +158,12 @@ def predict_fold_ensemble_ds2(
         payloads[idx] = None
 
         if is_wave:
-            assert X_wave is not None
+            assert wave_dev is not None and y_dev is not None and win_idxs_dev is not None
             loader = WaveSeqBatchLoader(
-                X_wave,
+                wave_dev,
                 X_scaled,
-                y,
-                win_idxs,
+                y_dev,
+                win_idxs_dev,
                 batch_size=int(batch_size),
                 device=target_device,
                 shuffle=False,
@@ -156,6 +178,7 @@ def predict_fold_ensemble_ds2(
                 dual_input=True,
                 use_amp=use_amp,
             )
+            ds = None
         else:
             ds = EcgWindowDataset(X_scaled[win_idxs], y)
             loader = make_dataloader(
@@ -170,7 +193,7 @@ def predict_fold_ensemble_ds2(
                 target_device,
                 center_idx=center_idx,
                 dual_input=False,
-                use_amp=False,
+                use_amp=use_amp,
             )
 
         if not np.isfinite(logits).all():
@@ -184,9 +207,11 @@ def predict_fold_ensemble_ds2(
         fold_logits_list.append(logits.astype(np.float32, copy=False))
         fold_f1s.append(fold_f1)
 
-        del model, loader
+        del model, loader, ds, X_scaled
         if target_device.type == "cuda":
             torch.cuda.empty_cache()
+
+    del wave_dev, y_dev, win_idxs_dev
 
     mean_logits = np.mean(fold_logits_list, axis=0).astype(np.float32)
     if not np.isfinite(mean_logits).all():

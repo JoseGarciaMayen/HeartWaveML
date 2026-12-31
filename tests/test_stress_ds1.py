@@ -218,3 +218,76 @@ def test_evaluate_stress_ds1_end_to_end_and_ensemble(tmp_path):
     )
     assert "f1_NS" in report["results"]["ensAB"]["stress_majority_s"]
     assert "V_FP" in report["results"]["ensAB"]["stress_majority_s"]
+
+
+def test_stress_ds1_loads_each_checkpoint_once_and_reuses_normal(tmp_path, monkeypatch):
+    import src.training.stress_ds1 as stress_ds1
+
+    csv_path = tmp_path / "ds1_once.csv"
+    _write_synthetic_ds1_csv(csv_path)
+    params = {
+        "wave_dim": 16,
+        "tab_dim": 16,
+        "temporal_blocks": 2,
+        "num_heads": 4,
+        "ff_dim": 64,
+        "head_units": 16,
+        "epochs": 1,
+        "batch_size": 16,
+        "val_batch_size": 32,
+        "train_stride": 2,
+        "patience": 1,
+        "use_amp": False,
+    }
+    model_dir = tmp_path / "trf"
+    run_wave_sequence_cv(
+        "transformer",
+        interim_path=csv_path,
+        feature_mode="patient_rel",
+        wave_mode="raw",
+        window=5,
+        n_splits=3,
+        params=params,
+        seed=3,
+        device="cpu",
+        save_dir=model_dir,
+        save_folds=True,
+        verbose=False,
+    )
+
+    orig_load = stress_ds1.load_checkpoint
+    calls = []
+
+    def spy_load(path, device="cpu"):
+        calls.append(str(path))
+        return orig_load(path, device=device)
+
+    monkeypatch.setattr(stress_ds1, "load_checkpoint", spy_load)
+    evaluate_stress_ds1(
+        {"trf": model_dir}, interim_path=csv_path, min_s=10, device="cpu", use_amp=False
+    )
+    assert len(calls) == 3
+
+    X_base, waves, y, recs, base_cols = stress_ds1.load_ds1_raw_arrays(csv_path)
+    nw = build_patient_waveforms(waves, recs, wave_mode="raw")
+    nt, nc = build_patient_feature_matrix(
+        X_base, waves, recs, base_cols, feature_mode="patient_rel"
+    )
+    xw_a, xt_a, cols_a = build_s_ref_features_and_waveforms(
+        X_base, waves, y, recs, base_cols, feature_mode="patient_rel", wave_mode="raw"
+    )
+    xw_b, xt_b, cols_b = build_s_ref_features_and_waveforms(
+        X_base,
+        waves,
+        y,
+        recs,
+        base_cols,
+        feature_mode="patient_rel",
+        wave_mode="raw",
+        normal_wave=nw,
+        normal_tab=nt,
+        normal_cols=nc,
+    )
+    assert cols_a == cols_b
+    assert np.array_equal(xw_a, xw_b)
+    assert np.array_equal(xt_a, xt_b)
