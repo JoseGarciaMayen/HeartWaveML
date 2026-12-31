@@ -1,4 +1,5 @@
 import functools
+import threading
 
 import joblib
 import numpy as np
@@ -41,9 +42,17 @@ WINDOW = SEQUENCES.get("window", 45)
 BASE_FEATURE_COLS: tuple[str, ...] = MORPH_FEATURE_COLS + tuple(_RR_COLS)
 
 
+_SCALER_LOCK = threading.Lock()
+
+
 @functools.lru_cache(maxsize=1)
-def _get_scaler():
+def _load_scaler_cached():
     return joblib.load("src/saved_models/scaler_seq.joblib")
+
+
+def _get_scaler():
+    with _SCALER_LOCK:
+        return _load_scaler_cached()
 
 
 def _extract_record_base(beats: list[dict]) -> tuple[np.ndarray, np.ndarray, list[str]]:
@@ -51,6 +60,8 @@ def _extract_record_base(beats: list[dict]) -> tuple[np.ndarray, np.ndarray, lis
         raise ValueError("beats must not be empty")
 
     waveforms = np.asarray([b["signal"] for b in beats], dtype=np.float32)
+    if not np.isfinite(waveforms).all():
+        raise ValueError("Beat signals must contain only finite values.")
     morph = np.nan_to_num(
         extract_features_from_beats(waveforms), nan=0.0, posinf=0.0, neginf=0.0
     ).astype(np.float32, copy=False)
@@ -64,8 +75,9 @@ def _extract_record_base(beats: list[dict]) -> tuple[np.ndarray, np.ndarray, lis
     rr_df = (
         _compute_rr_features(rr_input).reindex(columns=list(_RR_COLS), fill_value=0.0).fillna(0.0)
     )
+    rr_vals = np.nan_to_num(rr_df.to_numpy(dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
 
-    x_base = np.concatenate([morph, rr_df.to_numpy(dtype=np.float32)], axis=1)
+    x_base = np.concatenate([morph, rr_vals], axis=1)
     return waveforms, x_base, list(BASE_FEATURE_COLS)
 
 
@@ -75,6 +87,8 @@ def preprocess_record(beats: list[dict]) -> np.ndarray:
     RR features are computed over the *entire* recording, exactly matching how
     training builds them (grouped by record) instead of an isolated fragment.
     """
+    if WINDOW < 1 or WINDOW % 2 == 0:
+        raise ValueError(f"WINDOW must be a positive odd integer, got {WINDOW}.")
     _, x_base, _ = _extract_record_base(beats)
     scaled = _get_scaler().transform(x_base)
 

@@ -1,16 +1,21 @@
+import math
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 
 import psutil
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
-from src.config import SEQUENCES
+from src.config import SEQUENCES, WAVE_SEQ
 
 WINDOW = SEQUENCES.get("window", 45)
+WAVE_WINDOW = WAVE_SEQ.get("window", WINDOW)
 BEAT_LENGTH = 187
 
 MAX_BEATS = 5000
@@ -65,12 +70,34 @@ app.add_middleware(
 )
 
 
+def _sanitize_json_value(val):
+    if isinstance(val, float) and not math.isfinite(val):
+        return str(val)
+    if isinstance(val, list):
+        return [_sanitize_json_value(x) for x in val]
+    if isinstance(val, dict):
+        return {k: _sanitize_json_value(v) for k, v in val.items()}
+    if isinstance(val, Exception):
+        return str(val)
+    return val
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_exception_handler(_request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={"detail": _sanitize_json_value(exc.errors())},
+    )
+
+
 class Beat(BaseModel):
     signal: list[float] = Field(
         ..., description=f"1D array representing a single ECG beat ({BEAT_LENGTH} samples)"
     )
     r_peak_sample: int = Field(
-        ..., description="Absolute sample index of this beat's R-peak in the recording"
+        ...,
+        ge=0,
+        description="Non-negative sample index of this beat's R-peak in the recording",
     )
 
     @field_validator("signal")
@@ -78,6 +105,8 @@ class Beat(BaseModel):
     def _check_signal_length(cls, signal: list[float]) -> list[float]:
         if len(signal) != BEAT_LENGTH:
             raise ValueError(f"Expected exactly {BEAT_LENGTH} samples, got {len(signal)}")
+        if not all(math.isfinite(v) for v in signal):
+            raise ValueError("Signal must contain only finite values")
         return signal
 
 
@@ -97,6 +126,9 @@ class ECGRecording(BaseModel):
             raise ValueError("beats must not be empty")
         if len(beats) > MAX_BEATS:
             raise ValueError(f"Too many beats. Maximum: {MAX_BEATS}, received: {len(beats)}")
+        for i in range(1, len(beats)):
+            if beats[i].r_peak_sample < beats[i - 1].r_peak_sample:
+                raise ValueError("r_peak_sample values must be monotonically non-decreasing")
         return beats
 
 
@@ -132,6 +164,19 @@ class InfoResponse(BaseModel):
 start_time = time.time()
 prediction_count = 0
 error_count = 0
+_metrics_lock = threading.Lock()
+
+
+def _inc_error() -> None:
+    global error_count
+    with _metrics_lock:
+        error_count += 1
+
+
+def _inc_prediction() -> None:
+    global prediction_count
+    with _metrics_lock:
+        prediction_count += 1
 
 
 @app.get("/", response_model=InfoResponse, tags=["General"])
@@ -141,7 +186,7 @@ def api_info():
 
     model_info = {
         "model_type": "WaveSeq-Transformer (5-fold ensemble)",
-        "input_shape": f"(n_beats, {WINDOW}, 2x187 wave + 61 patient-relative tabular)",
+        "input_shape": f"(n_beats, {WAVE_WINDOW}, 2x187 wave + 61 patient-relative tabular)",
         "output": "Classification of every beat in the recording",
         "available": _predict_ready(),
     }
@@ -164,7 +209,7 @@ def classify_ecg(recording: ECGRecording):
 
     try:
         if not PREDICT_AVAILABLE:
-            error_count += 1
+            _inc_error()
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Prediction service not available",
@@ -176,7 +221,7 @@ def classify_ecg(recording: ECGRecording):
 
         predictions = predict_record(beats)
 
-        prediction_count += 1
+        _inc_prediction()
         processing_time = (time.time() - start_processing) * 1000
 
         return PredictionResponse(
@@ -192,15 +237,23 @@ def classify_ecg(recording: ECGRecording):
     except HTTPException:
         raise
     except FileNotFoundError as e:
-        error_count += 1
+        _inc_error()
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Prediction model artifacts not available",
         ) from e
-    except Exception as e:
-        error_count += 1
+    except ValueError as e:
+        _inc_error()
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Prediction error: {str(e)}"
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        ) from e
+    except Exception as e:
+        _inc_error()
+        print(f"Prediction error: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal prediction error",
         ) from e
 
 
@@ -229,13 +282,17 @@ def health_check():
 def get_metrics():
     """Provides basic metrics about the API usage"""
     uptime = time.time() - start_time
+    with _metrics_lock:
+        preds = prediction_count
+        errors = error_count
+    total_requests = preds + errors
 
     return {
         "uptime_seconds": round(uptime, 2),
-        "total_predictions": prediction_count,
-        "total_errors": error_count,
-        "predictions_per_minute": round((prediction_count / uptime) * 60, 2) if uptime > 0 else 0,
-        "error_rate": round((error_count / max(prediction_count, 1)) * 100, 2),
+        "total_predictions": preds,
+        "total_errors": errors,
+        "predictions_per_minute": round((preds / uptime) * 60, 2) if uptime > 0 else 0,
+        "error_rate": round((errors / max(total_requests, 1)) * 100, 2),
         "last_updated": datetime.now().isoformat(),
     }
 

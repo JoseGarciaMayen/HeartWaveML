@@ -1,19 +1,23 @@
 import functools
+import os
 import threading
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from src.config import SEQUENCES
+from src.config import SEQUENCES, WAVE_SEQ
 from src.data.cv import build_record_window_indices
 from src.evaluate import _load_model
 from src.models.engine import apply_saved_scaler
 from src.models.factory import predict_array
 from src.preprocessing import preprocess_record, preprocess_wave_record
 
-DEFAULT_MODEL_PATH = "src/saved_models/wave_seq_transformer"
+DEFAULT_MODEL_PATH = str(WAVE_SEQ.get("model_dir", "src/saved_models/wave_seq_transformer"))
 CENTER_IDX = SEQUENCES.get("window", 45) // 2
+SUPPORTED_MODEL_TYPES = frozenset(
+    {"wave_seq_ensemble", "wave_seq", "transformer", "seq2seq", "tcn"}
+)
 _MODEL_CACHE_LOCK = threading.Lock()
 
 
@@ -67,8 +71,9 @@ def _cached_model(model_path: str):
 
 
 def _get_cached_model(model_path: str):
+    norm_path = os.path.normpath(str(model_path))
     with _MODEL_CACHE_LOCK:
-        return _cached_model(model_path)
+        return _cached_model(norm_path)
 
 
 def model_artifacts_available(model_path: str = DEFAULT_MODEL_PATH) -> bool:
@@ -138,6 +143,8 @@ def _predict_wave_folds(
         fold_logits_list.append(np.concatenate(logits_chunks, axis=0))
 
     mean_logits = np.mean(fold_logits_list, axis=0)
+    if not np.isfinite(mean_logits).all():
+        raise ValueError("Non-finite prediction logits.")
     return np.argmax(mean_logits, axis=1).astype(int).tolist()
 
 
@@ -146,8 +153,16 @@ def predict_record(beats: list[dict], model: str = DEFAULT_MODEL_PATH) -> list[i
     if len(beats) == 0:
         raise ValueError("beats must not be empty")
 
-    loaded, payload = _get_cached_model(model)
+    loaded_entry = _get_cached_model(model)
+    if not (isinstance(loaded_entry, tuple) and len(loaded_entry) == 2):
+        raise ValueError(f"Unsupported model artifact for prediction: {model}")
+    loaded, payload = loaded_entry
     model_type = payload.get("model_type")
+    if model_type not in SUPPORTED_MODEL_TYPES:
+        raise ValueError(
+            f"Unsupported model_type '{model_type}' for predict_record. "
+            f"Expected one of: {', '.join(sorted(SUPPORTED_MODEL_TYPES))}."
+        )
     if model_type == "wave_seq_ensemble":
         return _predict_wave_folds(beats, loaded, payload)
     if model_type == "wave_seq":

@@ -85,3 +85,46 @@ def test_lifespan_triggers_warmup_once(monkeypatch):
     with TestClient(api.app):
         pass
     assert calls == [True]
+
+
+def test_predict_rejects_non_finite_and_invalid_r_peaks(mock_predict):
+    bad_nan = _recording_payload(n=2)
+    bad_nan["beats"][0]["signal"][0] = float("nan")
+    assert (
+        client.post(
+            "/predict", content=str(bad_nan).replace("'", '"').replace("nan", "NaN")
+        ).status_code
+        == 422
+    )
+
+    bad_neg = _recording_payload(n=2)
+    bad_neg["beats"][0]["r_peak_sample"] = -10
+    assert client.post("/predict", json=bad_neg).status_code == 422
+
+    bad_order = _recording_payload(n=2)
+    bad_order["beats"][0]["r_peak_sample"] = 500
+    bad_order["beats"][1]["r_peak_sample"] = 300
+    assert client.post("/predict", json=bad_order).status_code == 422
+
+
+def test_predict_error_codes_and_metrics_rate(monkeypatch):
+    def _raise_val(_beats):
+        raise ValueError("bad beat input")
+
+    monkeypatch.setattr(api, "PREDICT_AVAILABLE", True)
+    monkeypatch.setattr(api, "prediction_count", 0)
+    monkeypatch.setattr(api, "error_count", 0)
+    monkeypatch.setattr(api, "predict_record", _raise_val, raising=False)
+    assert client.post("/predict", json=_recording_payload(n=2)).status_code == 400
+
+    def _raise_secret(_beats):
+        raise RuntimeError("/secret/internal/path")
+
+    monkeypatch.setattr(api, "predict_record", _raise_secret, raising=False)
+    resp = client.post("/predict", json=_recording_payload(n=2))
+    assert resp.status_code == 500
+    assert "/secret/internal/path" not in resp.text
+
+    metrics = client.get("/metrics").json()
+    assert metrics["total_errors"] == 2
+    assert metrics["error_rate"] == 100.0

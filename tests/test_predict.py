@@ -193,3 +193,39 @@ def test_get_cached_model_loads_once_under_concurrency(tmp_path, monkeypatch):
 
     assert len(calls) == 1
     assert all(r == results[0] for r in results)
+
+
+def test_preprocess_wave_record_rejects_non_finite():
+    beats = _synthetic_beats(n=3)
+    beats[1]["signal"][5] = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        preprocess_wave_record(beats)
+
+
+def test_get_cached_model_normalizes_path(tmp_path, monkeypatch):
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    calls = []
+    monkeypatch.setattr(
+        predict_module,
+        "_load_fold_ensemble",
+        lambda path: calls.append(str(path)) or ([], {"model_type": "wave_seq_ensemble"}),
+    )
+
+    predict_module._get_cached_model(f"{bundle_dir}/")
+    predict_module._get_cached_model(f"{bundle_dir}/./")
+    assert len(calls) == 1
+
+
+def test_predict_record_rejects_unsupported_artifacts(monkeypatch):
+    monkeypatch.setattr(predict_module, "_get_cached_model", lambda path: object())
+    with pytest.raises(ValueError, match="Unsupported model artifact"):
+        predict_record(_synthetic_beats(n=2), model="model.joblib")
+
+    monkeypatch.setattr(
+        predict_module,
+        "_get_cached_model",
+        lambda path: (object(), {"model_type": "cnn_mlp"}),
+    )
+    with pytest.raises(ValueError, match="Unsupported model_type"):
+        predict_record(_synthetic_beats(n=2), model="modelCNNMLP.pt")
