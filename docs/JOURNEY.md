@@ -99,17 +99,23 @@ worth remembering for next time:
 See [`README.md`](../README.md#distributed-tuning-with-clearml) for the
 concrete, reproducible steps to set this up.
 
-## 7. PyTorch migration and 5-fold patient-wise CV
+## 7. PyTorch migration (parity first)
 
 The neural stack (`TCN`, `ECGTransformer`, `Seq2SeqBiLSTM`, `CNNMLP`,
-datasets, losses, engine, factory, evaluation, and inference) was migrated
-from TensorFlow/Keras to idiomatic PyTorch (`.pt` checkpoints with
-`weights_only=True`). In parallel, evaluation moved from a single fixed
+datasets, losses, engine, factory, evaluation, and inference) was first
+migrated from TensorFlow/Keras to idiomatic PyTorch (`.pt` checkpoints with
+`weights_only=True`). The split, features, and training setup were kept
+unchanged during the migration specifically to verify parity with the
+original Keras baselines before touching the modeling or evaluation loop.
+
+## 8. Moving to 5-fold patient-wise CV
+
+Once PyTorch parity was confirmed, model selection moved from a single fixed
 validation subset inside DS1 to balanced 5-fold patient-wise GroupKFold CV
 (`make_patient_folds` in `src/data/cv.py`), assigning full records to folds
 while minimizing class imbalance across `S`, `V`, and total beat counts.
 
-## 8. WaveSeqNet and patient-relative features
+## 9. WaveSeqNet and patient-relative features
 
 Rather than feeding only 46 engineered tabular features into a small
 post-norm Transformer, `WaveSeqNet` (`src/models/wave_seq.py`) combines two
@@ -126,7 +132,7 @@ The fused 96-dim representation flows into a 2-block pre-norm Transformer
 (`num_heads=4`, `ff_dim=192`, GELU). Decoupling `encode_beats` and
 `forward_temporal` keeps sliding-window evaluation and API inference fast.
 
-## 9. DS1 stress validation and robustness hardening
+## 10. DS1 stress validation and robustness hardening
 
 Because DS1 contains relatively few `S` beats (`944` across `51,002` beats),
 standard patient-wise CV alone can reward models that rely too heavily on
@@ -145,15 +151,19 @@ guided two robustness improvements:
 
 The resulting `WaveSeq-Transformer (W=45, q80_clean + s_burst)` led DS1
 normal + stress comparisons (`0.790` normal OOF, `0.749` `stress_s_ref` with
-`0.489` `S` recall, `0.604` `stress_majority_s` `f1_NS`, `0.968` `AP_S`),
-and a follow-up DS1 tuning sweep (`wp=0.35, ls=0.05`; `lr=5e-4, dropout=0.3,
-wd=0.03`; `s_burst=0.08`) confirmed the default configuration remained best.
+`0.489` `S` recall, `0.604` `stress_majority_s` `f1_NS`, `0.968` `AP_S`).
 
-## 10. Where things stand
+## 11. Where things stand
 
 The promoted production model is **WaveSeq-Transformer (W=45, 5-fold)**,
 which reaches **`f1_macro = 0.844`** on the locked DS2 inter-patient test
 set (`F1-N = 0.980`, `F1-S = 0.674`, `F1-V = 0.878`, Accuracy `0.962`,
 `AP-S = 0.765`, `AP-V = 0.941`), surpassing the project's `0.80` target.
+In post-selection DS2 reference runs, the sibling 5-fold WaveSeq architectures
+trained with the same `q80_clean + s_burst` recipe reached `f1_macro = 0.771`
+(`WaveSeq-TCN W=31`, `F1-S = 0.433`, `F1-V = 0.901`) and `0.778`
+(`WaveSeq-BiLSTM W=31`, `F1-S = 0.449`, `F1-V = 0.906`): both outperformed
+every legacy baseline, while `WaveSeq-Transformer`'s stronger DS1 stress
+scores reflected directly in its much higher DS2 `F1-S` and `F1-macro`.
 All five legacy baselines remain registered in `src/evaluate.py` and
 `src/saved_models/metrics/metrics.json` for direct comparison.
