@@ -16,26 +16,52 @@ class WaveEncoder1D(nn.Module):
         in_channels: int = 2,
         wave_dim: int = 48,
         dropout: float = 0.2,
+        channels: tuple[int, int, int, int] | list[int] = (24, 48, 64, 64),
+        depthwise: bool = False,
     ) -> None:
         super().__init__()
-        self.conv = nn.Sequential(
-            nn.Conv1d(in_channels, 24, kernel_size=7, stride=2, padding=3),
-            nn.BatchNorm1d(24),
-            nn.GELU(),
-            nn.Conv1d(24, 48, kernel_size=5, stride=2, padding=2),
-            nn.BatchNorm1d(48),
-            nn.GELU(),
-            nn.Dropout(dropout * 0.5),
-            nn.Conv1d(48, 64, kernel_size=5, stride=2, padding=2),
-            nn.BatchNorm1d(64),
-            nn.GELU(),
-            nn.Dropout(dropout * 0.5),
-            nn.Conv1d(64, 64, kernel_size=3, stride=2, padding=1),
-            nn.BatchNorm1d(64),
-            nn.GELU(),
-        )
+        if len(channels) != 4 or any(not isinstance(c, int) or c <= 0 for c in channels):
+            raise ValueError(f"channels must be 4 positive ints, got {channels}.")
+        c0, c1, c2, c3 = (int(c) for c in channels)
+        if depthwise:
+            self.conv = nn.Sequential(
+                nn.Conv1d(in_channels, c0, kernel_size=7, stride=2, padding=3),
+                nn.BatchNorm1d(c0),
+                nn.GELU(),
+                nn.Conv1d(c0, c0, kernel_size=5, stride=2, padding=2, groups=c0),
+                nn.Conv1d(c0, c1, kernel_size=1),
+                nn.BatchNorm1d(c1),
+                nn.GELU(),
+                nn.Dropout(dropout * 0.5),
+                nn.Conv1d(c1, c1, kernel_size=5, stride=2, padding=2, groups=c1),
+                nn.Conv1d(c1, c2, kernel_size=1),
+                nn.BatchNorm1d(c2),
+                nn.GELU(),
+                nn.Dropout(dropout * 0.5),
+                nn.Conv1d(c2, c2, kernel_size=3, stride=2, padding=1, groups=c2),
+                nn.Conv1d(c2, c3, kernel_size=1),
+                nn.BatchNorm1d(c3),
+                nn.GELU(),
+            )
+        else:
+            self.conv = nn.Sequential(
+                nn.Conv1d(in_channels, c0, kernel_size=7, stride=2, padding=3),
+                nn.BatchNorm1d(c0),
+                nn.GELU(),
+                nn.Conv1d(c0, c1, kernel_size=5, stride=2, padding=2),
+                nn.BatchNorm1d(c1),
+                nn.GELU(),
+                nn.Dropout(dropout * 0.5),
+                nn.Conv1d(c1, c2, kernel_size=5, stride=2, padding=2),
+                nn.BatchNorm1d(c2),
+                nn.GELU(),
+                nn.Dropout(dropout * 0.5),
+                nn.Conv1d(c2, c3, kernel_size=3, stride=2, padding=1),
+                nn.BatchNorm1d(c3),
+                nn.GELU(),
+            )
         self.proj = nn.Sequential(
-            nn.Linear(64 * 6, wave_dim),
+            nn.Linear(c3 * 6, wave_dim),
             nn.LayerNorm(wave_dim),
             nn.GELU(),
             nn.Dropout(dropout),
@@ -43,8 +69,14 @@ class WaveEncoder1D(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h = self.conv(x)
-        avg3 = F.adaptive_avg_pool1d(h, 3).flatten(1)
-        max3 = F.adaptive_max_pool1d(h, 3).flatten(1)
+        seq_len = int(h.shape[-1])
+        if seq_len % 3 == 0:
+            k = seq_len // 3
+            avg3 = F.avg_pool1d(h, kernel_size=k, stride=k).flatten(1)
+            max3 = F.max_pool1d(h, kernel_size=k, stride=k).flatten(1)
+        else:
+            avg3 = F.adaptive_avg_pool1d(h, 3).flatten(1)
+            max3 = F.adaptive_max_pool1d(h, 3).flatten(1)
         return self.proj(torch.cat([avg3, max3], dim=1))
 
 
@@ -66,6 +98,9 @@ class WaveSeqNet(nn.Module):
         num_classes: int = 3,
         head_units: int = 48,
         max_len: int = 512,
+        wave_channels: tuple[int, int, int, int] | list[int] = (24, 48, 64, 64),
+        wave_depthwise: bool = False,
+        tcn_depthwise: bool = False,
     ) -> None:
         super().__init__()
         if temporal_type not in {"tcn", "transformer", "bilstm"}:
@@ -75,7 +110,11 @@ class WaveSeqNet(nn.Module):
             )
 
         self.wave_encoder = WaveEncoder1D(
-            in_channels=in_channels, wave_dim=wave_dim, dropout=dropout
+            in_channels=in_channels,
+            wave_dim=wave_dim,
+            dropout=dropout,
+            channels=wave_channels,
+            depthwise=wave_depthwise,
         )
         self.tab_proj = nn.Sequential(
             nn.Linear(n_tab, tab_dim),
@@ -88,7 +127,14 @@ class WaveSeqNet(nn.Module):
         self.temporal_type = temporal_type
         if temporal_type == "tcn":
             blocks = [
-                TCNBlock(d_model, d_model, kernel_size=kernel_size, dilation=2**i, dropout=dropout)
+                TCNBlock(
+                    d_model,
+                    d_model,
+                    kernel_size=kernel_size,
+                    dilation=2**i,
+                    dropout=dropout,
+                    depthwise=tcn_depthwise,
+                )
                 for i in range(temporal_blocks)
             ]
             self.temporal: nn.Module = nn.Sequential(*blocks)
@@ -149,6 +195,24 @@ class WaveSeqNet(nn.Module):
             lstm_out, _ = self.temporal(h)
             h = h + self.temporal_drop(lstm_out)
         return self.head(self.norm(h))
+
+    def forward_temporal_full(self, h: torch.Tensor, *, pad: int = 0) -> torch.Tensor:
+        """Run TCN temporal backbone in a single pass over (B, N, d_model) -> (B, N, C)."""
+        if self.temporal_type != "tcn":
+            raise ValueError(
+                f"forward_temporal_full is only supported for temporal_type='tcn', "
+                f"got '{self.temporal_type}'."
+            )
+        if pad < 0:
+            raise ValueError(f"pad must be >= 0, got {pad}.")
+        seq_len = h.shape[1]
+        x = h.transpose(1, 2)
+        if pad > 0:
+            x = F.pad(x, (pad, pad), mode="replicate")
+        x = self.temporal(x)
+        if pad > 0:
+            x = x[..., pad : pad + seq_len]
+        return self.head(self.norm(x.transpose(1, 2)))
 
     def forward(self, x_wave: torch.Tensor, x_tab: torch.Tensor) -> torch.Tensor:
         b, w, c, length = x_wave.shape
