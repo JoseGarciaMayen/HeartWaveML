@@ -5,56 +5,201 @@ import pandas as pd
 from scipy.signal import find_peaks
 from scipy.stats import kurtosis, skew
 
+_trapezoid = getattr(np, "trapezoid", np.trapz)
+
+MORPH_FEATURE_COLS: tuple[str, ...] = (
+    "mean",
+    "std",
+    "var",
+    "median",
+    "mad",
+    "skewness",
+    "kurtosis",
+    "max_val",
+    "min_val",
+    "range",
+    "peak_to_peak",
+    "energy",
+    "power",
+    "rms",
+    "zero_crossings",
+    "mean_crossings",
+    "r_peak_std_ratio",
+    "num_peaks",
+    "r_peak_amplitude",
+    "r_peak_position",
+    "total_area",
+    "segment_0_mean",
+    "segment_0_std",
+    "segment_0_area",
+    "segment_1_mean",
+    "segment_1_std",
+    "segment_1_area",
+    "segment_2_mean",
+    "segment_2_std",
+    "segment_2_area",
+    "segment_3_mean",
+    "segment_3_std",
+    "segment_3_area",
+    "segment_4_mean",
+    "segment_4_std",
+    "segment_4_area",
+)
+
 
 def extract_features_from_beat(beat_signal, fs=360):
     """
     Extracts features from a single heartbeat signal.
     """
     features = {}
-
-    if len(beat_signal) < 10 or np.all(beat_signal == 0):
+    x = np.asarray(beat_signal, dtype=np.float64)
+    length = len(x)
+    if length < 10 or np.all(x == 0):
         return features
-    peaks, _ = find_peaks(beat_signal, height=np.max(beat_signal) * 0.1, distance=int(0.05 * fs))
-    total_area = np.trapz(np.abs(beat_signal))
-    features["mean"] = np.mean(beat_signal)
-    features["std"] = np.std(beat_signal)
-    features["var"] = np.var(beat_signal)
-    features["median"] = np.median(beat_signal)
-    features["mad"] = np.median(np.abs(beat_signal - np.median(beat_signal)))
-    features["skewness"] = skew(beat_signal)
-    features["kurtosis"] = kurtosis(beat_signal)
-    features["max_val"] = np.max(beat_signal)
-    features["min_val"] = np.min(beat_signal)
-    features["range"] = np.max(beat_signal) - np.min(beat_signal)
-    features["peak_to_peak"] = np.ptp(beat_signal)
-    features["energy"] = np.sum(beat_signal**2)
-    features["power"] = np.mean(beat_signal**2)
-    features["rms"] = np.sqrt(np.mean(beat_signal**2))
-    features["zero_crossings"] = len(np.where(np.diff(np.signbit(beat_signal)))[0])
-    features["mean_crossings"] = len(
-        np.where(np.diff(np.signbit(beat_signal - np.mean(beat_signal))))[0]
-    )
-    features["r_peak_std_ratio"] = features["max_val"] / (features["var"] ** 0.5 + 1e-6)
+
+    abs_x = np.abs(x)
+    sq = x * x
+    mean = np.mean(x)
+    var = np.var(x)
+    std = np.sqrt(var)
+    median = np.median(x)
+    max_val = np.max(x)
+    min_val = np.min(x)
+    ptp = max_val - min_val
+    power = np.mean(sq)
+    peaks, _ = find_peaks(x, height=max_val * 0.1, distance=int(0.05 * fs))
+    total_area = _trapezoid(abs_x)
+
+    features["mean"] = mean
+    features["std"] = std
+    features["var"] = var
+    features["median"] = median
+    features["mad"] = np.median(np.abs(x - median))
+    features["skewness"] = skew(x)
+    features["kurtosis"] = kurtosis(x)
+    features["max_val"] = max_val
+    features["min_val"] = min_val
+    features["range"] = ptp
+    features["peak_to_peak"] = ptp
+    features["energy"] = np.sum(sq)
+    features["power"] = power
+    features["rms"] = np.sqrt(power)
+    features["zero_crossings"] = int(np.sum(np.diff(np.signbit(x))))
+    features["mean_crossings"] = int(np.sum(np.diff(np.signbit(x - mean))))
+    features["r_peak_std_ratio"] = max_val / (std + 1e-6)
     features["num_peaks"] = len(peaks)
-    features["r_peak_amplitude"] = np.max(beat_signal) if len(beat_signal) > 0 else 0
-    features["r_peak_position"] = (
-        np.argmax(beat_signal) / len(beat_signal) if len(beat_signal) > 0 else 0
-    )
+    features["r_peak_amplitude"] = max_val
+    features["r_peak_position"] = np.argmax(x) / length
     features["total_area"] = total_area
 
     n_segments = 5
-    segment_length = len(beat_signal) // n_segments
+    segment_length = length // n_segments
 
     for i in range(n_segments):
         start_idx = i * segment_length
-        end_idx = (i + 1) * segment_length if i < n_segments - 1 else len(beat_signal)
-        segment = beat_signal[start_idx:end_idx]
+        end_idx = (i + 1) * segment_length if i < n_segments - 1 else length
+        segment = x[start_idx:end_idx]
 
         features[f"segment_{i}_mean"] = np.mean(segment)
         features[f"segment_{i}_std"] = np.std(segment)
-        features[f"segment_{i}_area"] = np.trapz(np.abs(segment))
+        features[f"segment_{i}_area"] = _trapezoid(abs_x[start_idx:end_idx])
 
     return features
+
+
+def extract_features_from_beats(waveforms: np.ndarray, fs: int = 360) -> np.ndarray:
+    """Vectorized extraction of the 36 morphological features for (N, L) waveforms."""
+    w = np.asarray(waveforms, dtype=np.float64)
+    if w.ndim != 2:
+        raise ValueError(f"Expected 2D waveforms array (N, L), got shape {w.shape}.")
+
+    n_beats, length = w.shape
+    out = np.zeros((n_beats, len(MORPH_FEATURE_COLS)), dtype=np.float64)
+    if n_beats == 0 or length < 10:
+        return out
+
+    valid = ~np.all(w == 0, axis=1)
+    if not np.any(valid):
+        return out
+
+    wv = w[valid]
+    n_valid = wv.shape[0]
+    abs_wv = np.abs(wv)
+    sq = wv * wv
+    mean = np.mean(wv, axis=1)
+    var = np.var(wv, axis=1)
+    std = np.sqrt(var)
+    median = np.median(wv, axis=1)
+    mad = np.median(np.abs(wv - median[:, None]), axis=1)
+    max_val = np.max(wv, axis=1)
+    min_val = np.min(wv, axis=1)
+    ptp = max_val - min_val
+    energy = np.sum(sq, axis=1)
+    power = np.mean(sq, axis=1)
+    rms = np.sqrt(power)
+    zero_crossings = np.sum(np.diff(np.signbit(wv), axis=1), axis=1)
+    mean_crossings = np.sum(np.diff(np.signbit(wv - mean[:, None]), axis=1), axis=1)
+    r_peak_std_ratio = max_val / (std + 1e-6)
+    r_peak_position = np.argmax(wv, axis=1) / length
+    total_area = _trapezoid(abs_wv, axis=1)
+
+    skew_vals = np.zeros(n_valid, dtype=np.float64)
+    kurt_vals = np.zeros(n_valid, dtype=np.float64)
+    non_const = ptp > 0.0
+    if np.any(non_const):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            skew_vals[non_const] = np.nan_to_num(
+                skew(wv[non_const], axis=1), nan=0.0, posinf=0.0, neginf=0.0
+            )
+            kurt_vals[non_const] = np.nan_to_num(
+                kurtosis(wv[non_const], axis=1), nan=0.0, posinf=0.0, neginf=0.0
+            )
+
+    peak_distance = int(0.05 * fs)
+    num_peaks = np.fromiter(
+        (
+            len(find_peaks(wv[i], height=max_val[i] * 0.1, distance=peak_distance)[0])
+            for i in range(n_valid)
+        ),
+        dtype=np.float64,
+        count=n_valid,
+    )
+
+    out[valid, 0] = mean
+    out[valid, 1] = std
+    out[valid, 2] = var
+    out[valid, 3] = median
+    out[valid, 4] = mad
+    out[valid, 5] = skew_vals
+    out[valid, 6] = kurt_vals
+    out[valid, 7] = max_val
+    out[valid, 8] = min_val
+    out[valid, 9] = ptp
+    out[valid, 10] = ptp
+    out[valid, 11] = energy
+    out[valid, 12] = power
+    out[valid, 13] = rms
+    out[valid, 14] = zero_crossings
+    out[valid, 15] = mean_crossings
+    out[valid, 16] = r_peak_std_ratio
+    out[valid, 17] = num_peaks
+    out[valid, 18] = max_val
+    out[valid, 19] = r_peak_position
+    out[valid, 20] = total_area
+
+    n_segments = 5
+    segment_length = length // n_segments
+    base = 21
+    for i in range(n_segments):
+        start_idx = i * segment_length
+        end_idx = (i + 1) * segment_length if i < n_segments - 1 else length
+        segment = wv[:, start_idx:end_idx]
+        col = base + 3 * i
+        out[valid, col] = np.mean(segment, axis=1)
+        out[valid, col + 1] = np.std(segment, axis=1)
+        out[valid, col + 2] = _trapezoid(abs_wv[:, start_idx:end_idx], axis=1)
+
+    return out
 
 
 _RR_COLS = [
@@ -129,20 +274,14 @@ def extract_features_from_dataframe():
     """
     Extracts features from a DataFrame of heartbeat signals.
     """
-    features = []
-
     df = pd.read_csv("data/interim/mitbih_combined_records.csv")
     signal_cols = [c for c in df.columns if c.startswith("sample_")]
-    X = df[signal_cols]
 
     print("Extracting features from dataset...")
-    for i in range(len(X)):
-        beat_signal = X.iloc[i].values
-        features.append(extract_features_from_beat(beat_signal))
-        if i % 5000 == 0:
-            print(f"  Processed {i} of {len(X)} training heartbeats.")
-
-    features = pd.DataFrame(features)
+    waveforms = df[signal_cols].to_numpy(dtype=np.float64)
+    features = pd.DataFrame(
+        extract_features_from_beats(waveforms), columns=list(MORPH_FEATURE_COLS)
+    )
 
     if "beat_center" in df.columns:
         rr = _compute_rr_features(df)

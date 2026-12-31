@@ -7,8 +7,10 @@ import pandas as pd
 from src.config import SEQUENCES
 from src.data.features import (
     _RR_COLS,
+    MORPH_FEATURE_COLS,
     _compute_rr_features,
     extract_features_from_beat,
+    extract_features_from_beats,
     extract_features_from_dataframe,
 )
 from src.data.patient_features import (
@@ -36,45 +38,6 @@ __all__ = [
 ]
 
 WINDOW = SEQUENCES.get("window", 45)
-
-MORPH_FEATURE_COLS: tuple[str, ...] = (
-    "mean",
-    "std",
-    "var",
-    "median",
-    "mad",
-    "skewness",
-    "kurtosis",
-    "max_val",
-    "min_val",
-    "range",
-    "peak_to_peak",
-    "energy",
-    "power",
-    "rms",
-    "zero_crossings",
-    "mean_crossings",
-    "r_peak_std_ratio",
-    "num_peaks",
-    "r_peak_amplitude",
-    "r_peak_position",
-    "total_area",
-    "segment_0_mean",
-    "segment_0_std",
-    "segment_0_area",
-    "segment_1_mean",
-    "segment_1_std",
-    "segment_1_area",
-    "segment_2_mean",
-    "segment_2_std",
-    "segment_2_area",
-    "segment_3_mean",
-    "segment_3_std",
-    "segment_3_area",
-    "segment_4_mean",
-    "segment_4_std",
-    "segment_4_area",
-)
 BASE_FEATURE_COLS: tuple[str, ...] = MORPH_FEATURE_COLS + tuple(_RR_COLS)
 
 
@@ -88,12 +51,9 @@ def _extract_record_base(beats: list[dict]) -> tuple[np.ndarray, np.ndarray, lis
         raise ValueError("beats must not be empty")
 
     waveforms = np.asarray([b["signal"] for b in beats], dtype=np.float32)
-    feature_rows = [extract_features_from_beat(w) for w in waveforms]
-    features_df = (
-        pd.DataFrame(feature_rows)
-        .reindex(columns=list(MORPH_FEATURE_COLS), fill_value=0.0)
-        .fillna(0.0)
-    )
+    morph = np.nan_to_num(
+        extract_features_from_beats(waveforms), nan=0.0, posinf=0.0, neginf=0.0
+    ).astype(np.float32, copy=False)
 
     rr_input = pd.DataFrame(
         {
@@ -105,10 +65,7 @@ def _extract_record_base(beats: list[dict]) -> tuple[np.ndarray, np.ndarray, lis
         _compute_rr_features(rr_input).reindex(columns=list(_RR_COLS), fill_value=0.0).fillna(0.0)
     )
 
-    x_base = np.concatenate(
-        [features_df.to_numpy(dtype=np.float32), rr_df.to_numpy(dtype=np.float32)],
-        axis=1,
-    )
+    x_base = np.concatenate([morph, rr_df.to_numpy(dtype=np.float32)], axis=1)
     return waveforms, x_base, list(BASE_FEATURE_COLS)
 
 
