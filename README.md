@@ -99,6 +99,29 @@ The API runs entirely on `onnxruntime` with no PyTorch dependency (`requirements
 
 The original 5-fold PyTorch teacher stays tracked in DVC (`src/saved_models/wave_seq_transformer`) and can still be served by overriding `HEARTWAVEML_MODEL_PATH` or `serving.model_path` in `config.yaml`.
 
+### External Cross-Database Validation (INCART)
+
+To measure zero-shot generalization on unseen recordings acquired with different equipment, we evaluated the 3-class production models (no retraining or threshold tuning) on the [St Petersburg INCART 12-lead Arrhythmia Database](https://physionet.org/content/incartdb/1.0.0/) (`75` records, Lead `II` resampled `257 Hz -> 360 Hz`, `175,604` `N/S/V` beats after excluding `219` `F` and `6` `Q` beats to match Farag's 3-class protocol; remapping `F -> V` gives `175,823` beats with Macro F1 within `0.03` pp):
+
+| Model | Params | MIT-BIH DS2 F1-macro | INCART Acc | INCART F1 (N/S/V) | V-Prec | `N->V` FP | INCART Macro F1 |
+|-------|-------:|---------------------:|-----------:|-------------------|-------:|----------:|----------------:|
+| Farag (2023) MF-6* | 1,267 | 0.922 | 0.972 | - / 0.552 / - | - | - | 0.812 |
+| **WaveSeq-Transformer 5-fold (Teacher)** | **1,052,775** | 0.855 (0.844 F->V) | **0.972** | **0.987 / 0.493 / 0.933** | **0.937** | **1,223** | **0.804** |
+| `trf_med` ONNX `int8_dyn` (`s=15`) | 98,419 | 0.857 (0.848 F->V) | 0.969 | 0.986 / 0.484 / 0.911 | 0.924 | 1,459 | 0.794 |
+| `trf_tiny` ONNX `int8_dyn` (`s=15`) | 14,663 | 0.867 (0.858 F->V) | 0.952 | 0.975 / 0.511 / 0.849 | 0.783 | 5,006 | 0.778 |
+
+\* Farag (2023) Table 6 trains on MIT-BIH DS1, validates on MIT-BIH DS2, and evaluates zero-shot on INCART (`Section 6.4` reports `SVEB F1 = 55.18%`; per-class `N`/`V` F1 scores are not tabulated separately). HeartWaveML models are trained on DS1 only.
+
+Key takeaways:
+- **Comparable zero-shot generalization**: despite a `~6.7` pp gap on MIT-BIH DS2 (`0.922` vs `0.855`), the 5-fold teacher reaches `0.804` Macro F1 and `0.972` accuracy on INCART, within `<0.8` pp of Farag (`0.812` / `0.972`).
+- **Distillation is not free under domain shift**: on MIT-BIH DS2 the single-model distilled students slightly beat the teacher (`0.857`/`0.867` vs `0.855`), but on unseen INCART recordings the ranking inverts (`0.804 -> 0.794 -> 0.778`) because single compressed models hallucinate more `V` false positives (`N->V` rises from `1,223` on the teacher to `1,459` on `trf_med` and `5,006` on `trf_tiny`, `4.1x` higher, dropping `V` precision from `0.937` to `0.783`). `trf_med` retains most cross-database precision (`-0.011` F1-macro), whereas `trf_tiny` trades precision under shift for its `75.7 KB` footprint.
+- **Why other databases from Farag (2023) are not compared**: the remaining rows in Farag's Table 6 (INCART random split, QT Database, and PTB Diagnostic) retrain from scratch using a 64/16/20 stratified random beat split (**intra-patient**, mixing beats from the same patients across train and test, with PTB framed as binary normal/abnormal). Because HeartWaveML strictly enforces inter-patient evaluation, only INCART cross-dataset is comparable.
+
+Reproduce this evaluation with:
+```bash
+python -m src.training.eval_incart
+```
+
 ## Evaluation methodology
 
 The dataset is split **patient-wise** (the inter-patient paradigm): all
@@ -251,7 +274,7 @@ HeartWaveML/
 │   │   ├── patient_features.py   # Patient-relative, template, and waveform transforms
 │   │   └── splitter.py           # Inter-patient DS1/DS2 split (de Chazal)
 │   ├── models/                   # PyTorch architectures (incl. wave_seq.py), datasets, losses, engine, factory
-│   ├── training/                 # Training, distillation, ONNX export & eval (cv_wave_seq.py, distill_wave_seq.py, export_onnx.py, benchmark_compression.py, eval_compression_ds2.py, stress_ds1.py, eval_ds2.py, train_*.py)
+│   ├── training/                 # Training, distillation, ONNX export & eval (cv_wave_seq.py, distill_wave_seq.py, export_onnx.py, benchmark_compression.py, eval_compression_ds2.py, eval_incart.py, stress_ds1.py, eval_ds2.py, train_*.py)
 │   ├── tuning/                   # Hyperparameter tuning (tuner.py + tune_xgb.py)
 │   ├── pipelines/
 │   │   └── model_pipeline.py     # ClearML PipelineController (train -> evaluate, optional --tune)
@@ -378,6 +401,10 @@ Moody GB, Mark RG. The impact of the MIT-BIH Arrhythmia Database. IEEE Eng in Me
 
 ```
 Goldberger, A., Amaral, L., Glass, L., Hausdorff, J., Ivanov, P. C., Mark, R., ... & Stanley, H. E. (2000). PhysioBank, PhysioToolkit, and PhysioNet: Components of a new research resource for complex physiologic signals. Circulation [Online]. 101 (23), pp. e215–e220. RRID:SCR_007345.
+```
+
+```
+Tihonenko, V., Khaustov, A., Ivanov, S., Rivin, A., & Yakushenko, E. St Petersburg INCART 12-lead Arrhythmia Database (version 1.0.0). PhysioNet. https://physionet.org/content/incartdb/1.0.0/
 ```
 
 ```

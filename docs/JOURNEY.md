@@ -214,7 +214,41 @@ without PyTorch (`requirements_api.txt`), while `HEARTWAVEML_MODEL_PATH` or
 `config.yaml` (`serving.model_path`) still supports switching back to the
 5-fold PyTorch ensemble.
 
-## 13. Next step: physical hardware prototype (ESP32-S3 + AD8232)
+## 13. Cross-database validation on INCART (and the cost of distillation)
+
+To test generalization beyond MIT-BIH without retraining or tuning thresholds,
+we added a reproducible zero-shot evaluation script
+(`src/training/eval_incart.py`) for the St Petersburg INCART 12-lead Arrhythmia
+Database (`75` records, Lead II resampled `257 Hz -> 360 Hz`, `175,604` `N/S/V`
+beats with `219` `F` and `6` `Q` dropped to match Farag's 3-class protocol;
+remapping `F -> V` gives `175,823` beats with Macro F1 within `0.03` pp):
+
+- **Comparable zero-shot performance vs Farag (2023) Table 6**: although
+  Farag MF-6 reports higher MIT-BIH DS2 scores (`0.922` vs `0.855` F-dropped
+  for our 5-fold teacher), on unseen INCART recordings our teacher reaches
+  `0.804` Macro F1 (`0.972` accuracy, `F1-N = 0.987`, `F1-S = 0.493`,
+  `F1-V = 0.933`), within `<0.8` pp of Farag (`0.812` Macro F1, `0.972`
+  accuracy, `SVEB F1 = 0.552`), even though Farag used DS2 for validation and
+  HeartWaveML trains on DS1 only.
+- **Why Farag's other Table 6 datasets are excluded**: the remaining rows in
+  Farag's Table 6 (INCART random division, QT Database, and PTB Diagnostic)
+  retrain from scratch using a 64/16/20 stratified random beat split
+  (**intra-patient**, mixing beats from the same patients across train and
+  test, with PTB framed as binary normal/abnormal). Because HeartWaveML
+  strictly enforces inter-patient evaluation, only INCART cross-dataset is
+  comparable.
+- **Distillation is not free under domain shift**: on MIT-BIH DS2 the compact
+  distilled students slightly beat the 5-fold teacher (`0.857` for `trf_med`
+  and `0.867` for `trf_tiny` vs `0.855` F-dropped), but on unseen INCART
+  recordings the ranking inverts (`0.804 -> 0.794 -> 0.778`). Single
+  compressed models hallucinate more `V` false positives under covariate shift:
+  `N->V` false alarms rise from `1,223` (teacher) to `1,459` (`trf_med`) and
+  `5,006` (`trf_tiny`, `4.1x` higher), pulling `V` precision down from `0.937`
+  to `0.924` and `0.783`. `trf_med` retains most cross-database robustness
+  (`-0.011` F1-macro vs the teacher), making it a solid API default, while
+  `trf_tiny` trades out-of-distribution precision for its `75.7 KB` footprint.
+
+## 14. Next step: physical hardware prototype (ESP32-S3 + AD8232)
 
 With model compression and PyTorch-free ONNX serving complete, the next phase
 targets real-time ECG acquisition on hardware: connecting an AD8232 front-end
