@@ -42,6 +42,11 @@ wave_seq:
   ref_shift_prob: 0.05
   s_burst_prob: 0.15
 
+serving:
+  model_path: "src/saved_models/wave_seq_trf_med_onnx"
+  onnx_stride: 15
+  onnx_threads: 1
+
 hardware:
   xgb_device: "cpu"
 

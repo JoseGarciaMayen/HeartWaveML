@@ -1,4 +1,3 @@
---extra-index-url https://download.pytorch.org/whl/cpu
 fastapi==0.116.1
 joblib==1.3.2
 numpy==1.26.4
@@ -9,6 +8,5 @@ python-dotenv==1.1.1
 requests==2.34.0
 psutil==5.9.6
 scikit-learn==1.7.1
-torch==2.14.1+cpu; sys_platform == "linux"
-torch==2.14.1; sys_platform != "linux"
+onnxruntime==1.23.2
 pyyaml>=6.0

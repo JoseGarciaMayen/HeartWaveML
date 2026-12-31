@@ -1,24 +1,53 @@
 import functools
+import json
 import os
 import threading
 from pathlib import Path
 
 import numpy as np
-import torch
 
-from src.config import SEQUENCES, WAVE_SEQ
-from src.data.cv import build_record_window_indices
-from src.evaluate import _load_model
-from src.models.engine import apply_saved_scaler
-from src.models.factory import predict_array
+from src.config import SEQUENCES, SERVING, WAVE_SEQ
+from src.onnx_runner import OnnxWaveSeqRunner
 from src.preprocessing import preprocess_record, preprocess_wave_record
 
-DEFAULT_MODEL_PATH = str(WAVE_SEQ.get("model_dir", "src/saved_models/wave_seq_transformer"))
+DEFAULT_MODEL_PATH = str(
+    os.getenv("HEARTWAVEML_MODEL_PATH")
+    or SERVING.get("model_path", "src/saved_models/wave_seq_trf_med_onnx")
+)
+DEFAULT_ONNX_STRIDE = int(SERVING.get("onnx_stride", 15))
+DEFAULT_ONNX_THREADS = int(SERVING.get("onnx_threads", 1))
 CENTER_IDX = SEQUENCES.get("window", 45) // 2
 SUPPORTED_MODEL_TYPES = frozenset(
-    {"wave_seq_ensemble", "wave_seq", "transformer", "seq2seq", "tcn"}
+    {"wave_seq_onnx", "wave_seq_ensemble", "wave_seq", "transformer", "seq2seq", "tcn"}
 )
 _MODEL_CACHE_LOCK = threading.Lock()
+
+
+def _load_model(model_path: str):
+    from src.evaluate import _load_model as _evaluate_load_model
+
+    return _evaluate_load_model(model_path)
+
+
+def predict_array(model, X, *, model_type: str, batch_size: int = 512, device=None):
+    from src.models.factory import predict_array as _factory_predict_array
+
+    return _factory_predict_array(
+        model, X, model_type=model_type, batch_size=batch_size, device=device
+    )
+
+
+def _is_onnx_model_dir(path: Path) -> bool:
+    if not path.is_dir() or not (path / "metadata.json").is_file():
+        return False
+    has_two_stage = (path / "encoder.onnx").is_file() and (path / "temporal.onnx").is_file()
+    has_single_stage = (path / "model.onnx").is_file()
+    return has_two_stage or has_single_stage
+
+
+def _load_onnx_model(model_dir: Path) -> tuple[OnnxWaveSeqRunner, dict]:
+    runner = OnnxWaveSeqRunner(model_dir, intra_op_threads=DEFAULT_ONNX_THREADS)
+    return runner, {**runner.meta, "model_type": "wave_seq_onnx"}
 
 
 def _load_fold_ensemble(model_dir: Path) -> tuple[list[tuple[object, dict]], dict]:
@@ -65,6 +94,8 @@ def _load_fold_ensemble(model_dir: Path) -> tuple[list[tuple[object, dict]], dic
 @functools.lru_cache(maxsize=4)
 def _cached_model(model_path: str):
     path = Path(model_path)
+    if _is_onnx_model_dir(path):
+        return _load_onnx_model(path)
     if path.is_dir() or (not path.suffix and not path.exists()):
         return _load_fold_ensemble(path)
     return _load_model(model_path)
@@ -79,8 +110,42 @@ def _get_cached_model(model_path: str):
 def model_artifacts_available(model_path: str = DEFAULT_MODEL_PATH) -> bool:
     path = Path(model_path)
     if path.is_dir():
-        return any((path / "folds").glob("fold_*.pt"))
+        return _is_onnx_model_dir(path) or any((path / "folds").glob("fold_*.pt"))
     return path.is_file()
+
+
+def describe_model(model_path: str = DEFAULT_MODEL_PATH) -> dict:
+    path = Path(model_path)
+    default_window = int(WAVE_SEQ.get("window", 45))
+    if _is_onnx_model_dir(path):
+        meta = json.loads((path / "metadata.json").read_text())
+        quant = meta.get("quantization", "fp32")
+        return {
+            "model_type": meta.get("model_name") or f"WaveSeq-Transformer (ONNX {quant})",
+            "runtime": "onnxruntime",
+            "quantization": quant,
+            "n_params": meta.get("n_params"),
+            "window": int(meta.get("window", default_window)),
+            "stride": int(meta.get("default_stride", DEFAULT_ONNX_STRIDE)),
+        }
+    if path.is_dir() and any((path / "folds").glob("fold_*.pt")):
+        return {
+            "model_type": "WaveSeq-Transformer (5-fold ensemble)",
+            "runtime": "pytorch",
+            "window": default_window,
+        }
+    if "onnx" in path.name.lower():
+        return {
+            "model_type": "WaveSeq-Transformer-Med (distilled ONNX INT8)",
+            "runtime": "onnxruntime",
+            "window": default_window,
+            "stride": DEFAULT_ONNX_STRIDE,
+        }
+    return {
+        "model_type": "WaveSeq-Transformer (5-fold ensemble)",
+        "runtime": "pytorch",
+        "window": default_window,
+    }
 
 
 def warmup_model(model_path: str = DEFAULT_MODEL_PATH) -> bool:
@@ -90,6 +155,26 @@ def warmup_model(model_path: str = DEFAULT_MODEL_PATH) -> bool:
     return True
 
 
+def _predict_wave_onnx(
+    beats: list[dict],
+    runner: OnnxWaveSeqRunner,
+    meta: dict,
+) -> list[int]:
+    expected_cols = [str(c) for c in meta.get("feature_cols", ())]
+    x_wave, x_tab, feat_cols = preprocess_wave_record(
+        beats, feature_mode=runner.feature_mode, wave_mode=runner.wave_mode
+    )
+    if expected_cols and list(feat_cols) != expected_cols:
+        raise ValueError(
+            f"Feature column mismatch: expected {len(expected_cols)} cols, got {len(feat_cols)}."
+        )
+    stride = int(meta.get("default_stride", DEFAULT_ONNX_STRIDE))
+    logits, _ = runner.predict_arrays(x_wave, x_tab, stride=stride)
+    if not np.isfinite(logits).all():
+        raise ValueError("Non-finite prediction logits.")
+    return np.argmax(logits, axis=1).astype(int).tolist()
+
+
 def _predict_wave_folds(
     beats: list[dict],
     loaded_folds: list[tuple[object, dict]],
@@ -97,6 +182,11 @@ def _predict_wave_folds(
     *,
     batch_size: int = 256,
 ) -> list[int]:
+    import torch
+
+    from src.data.cv import build_record_window_indices
+    from src.models.engine import apply_saved_scaler
+
     feature_mode = str(meta["feature_mode"])
     wave_mode = str(meta.get("wave_mode", "raw"))
     window = int(meta["window"])
@@ -163,6 +253,8 @@ def predict_record(beats: list[dict], model: str = DEFAULT_MODEL_PATH) -> list[i
             f"Unsupported model_type '{model_type}' for predict_record. "
             f"Expected one of: {', '.join(sorted(SUPPORTED_MODEL_TYPES))}."
         )
+    if model_type == "wave_seq_onnx":
+        return _predict_wave_onnx(beats, loaded, payload)
     if model_type == "wave_seq_ensemble":
         return _predict_wave_folds(beats, loaded, payload)
     if model_type == "wave_seq":

@@ -34,13 +34,13 @@ jobs:
           if [ -n "$DAGSHUB_KEY_ID" ] && [ -n "$DAGSHUB_SECRET_ID" ]; then
             dvc remote modify origin --local access_key_id "$DAGSHUB_KEY_ID"
             dvc remote modify origin --local secret_access_key "$DAGSHUB_SECRET_ID"
-            dvc pull -f -r origin src/saved_models/wave_seq_transformer src/saved_models/modelTransformer.pt src/saved_models/scaler_seq.joblib
+            dvc pull -f -r origin src/saved_models/wave_seq_trf_med_onnx src/saved_models/wave_seq_trf_tiny_onnx src/saved_models/wave_seq_transformer src/saved_models/modelTransformer.pt src/saved_models/scaler_seq.joblib
           else
             echo "DVC secrets not available; skipping model pull for integration tests."
           fi
 
       - name: Install test dependencies
-        run: pip install -r requirements_api.txt pytest==8.4.1 httpx==0.28.1 ruff==0.15.17 wfdb==4.3.0
+        run: pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements_api.txt torch==2.14.1+cpu onnx==1.23.2 onnxscript==0.7.2 pytest==8.4.1 httpx==0.28.1 ruff==0.15.17 wfdb==4.3.0
 
       - name: Lint with ruff
         run: ruff check .
@@ -71,7 +71,7 @@ jobs:
           dvc remote modify origin --local secret_access_key ${{ secrets.DAGSHUB_SECRET_ID }}
 
       - name: DVC Pull specific model
-        run: dvc pull -f -r origin src/saved_models/wave_seq_transformer
+        run: dvc pull -f -r origin src/saved_models/wave_seq_trf_med_onnx
 
       - name: Docker login
         run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u ${{ secrets.DOCKER_USERNAME }} --password-stdin

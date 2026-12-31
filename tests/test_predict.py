@@ -1,3 +1,7 @@
+import json
+import os
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -167,6 +171,93 @@ def test_model_artifacts_available(tmp_path):
     single_file = tmp_path / "model.pt"
     single_file.write_bytes(b"pt")
     assert predict_module.model_artifacts_available(str(single_file)) is True
+
+    incomplete_onnx = tmp_path / "incomplete_onnx"
+    incomplete_onnx.mkdir()
+    (incomplete_onnx / "metadata.json").write_text("{}")
+    assert predict_module.model_artifacts_available(str(incomplete_onnx)) is False
+
+    valid_onnx = tmp_path / "valid_onnx"
+    valid_onnx.mkdir()
+    (valid_onnx / "metadata.json").write_text("{}")
+    (valid_onnx / "encoder.onnx").write_bytes(b"onnx")
+    (valid_onnx / "temporal.onnx").write_bytes(b"onnx")
+    assert predict_module.model_artifacts_available(str(valid_onnx)) is True
+
+
+def test_predict_record_onnx_transformer_parity(tmp_path):
+    pytest.importorskip("onnxruntime")
+    from src.training.export_onnx import export_wave_seq_to_onnx
+
+    beats = _synthetic_beats(n=20)
+    _, _, feat_cols = preprocess_wave_record(beats)
+    ckpt = tmp_path / "student.pt"
+    _save_tiny_wave_seq(ckpt, feat_cols, window=15, fold=0)
+
+    onnx_dir = tmp_path / "student_onnx"
+    export_wave_seq_to_onnx(ckpt, onnx_dir, verify_atol=1e-4)
+
+    meta_path = onnx_dir / "metadata.json"
+    meta = json.loads(meta_path.read_text())
+    meta["default_stride"] = 1
+    meta_path.write_text(json.dumps(meta))
+
+    pt_labels = predict_record(beats, model=str(ckpt))
+    onnx_labels = predict_record(beats, model=str(onnx_dir))
+    assert onnx_labels == pt_labels
+
+    strided_dir = tmp_path / "student_onnx_s5"
+    strided_dir.mkdir()
+    for fname in ("encoder.onnx", "temporal.onnx"):
+        (strided_dir / fname).write_bytes((onnx_dir / fname).read_bytes())
+    meta["default_stride"] = 5
+    (strided_dir / "metadata.json").write_text(json.dumps(meta))
+
+    strided_labels = predict_record(beats, model=str(strided_dir))
+    assert len(strided_labels) == 20
+    assert all(isinstance(label, int) and label in {0, 1, 2} for label in strided_labels)
+
+
+def test_api_and_predict_run_without_torch(tmp_path):
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("fastapi")
+    from src.training.export_onnx import export_wave_seq_to_onnx
+
+    beats = _synthetic_beats(n=10)
+    _, _, feat_cols = preprocess_wave_record(beats)
+    ckpt = tmp_path / "student.pt"
+    _save_tiny_wave_seq(ckpt, feat_cols, window=15, fold=0)
+    onnx_dir = tmp_path / "student_onnx"
+    export_wave_seq_to_onnx(ckpt, onnx_dir, verify_atol=1e-4)
+
+    script = (
+        "import json, sys; "
+        "sys.modules['torch'] = None; "
+        "from fastapi.testclient import TestClient; "
+        "import src.api as api; "
+        "import src.predict as pred; "
+        "assert pred.model_artifacts_available() is True; "
+        "client = TestClient(api.app); "
+        "h = client.get('/health'); "
+        "assert h.status_code == 200 and h.json()['predict_available'] is True; "
+        "info = client.get('/'); "
+        "assert info.status_code == 200 and info.json()['model_info']['runtime'] == 'onnxruntime'; "
+        "payload = {'beats': [{'signal': [0.1] * 187, 'r_peak_sample': i * 300} for i in range(10)]}; "
+        "r = client.post('/predict', json=payload); "
+        "assert r.status_code == 200; "
+        "body = r.json(); "
+        "assert body['n_beats'] == 10 and all(p['prediction'] in (0, 1, 2) for p in body['predictions']); "
+        "assert 'torch' not in sys.modules or sys.modules['torch'] is None"
+    )
+    env = {**os.environ, "HEARTWAVEML_MODEL_PATH": str(onnx_dir)}
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
 def test_get_cached_model_loads_once_under_concurrency(tmp_path, monkeypatch):
