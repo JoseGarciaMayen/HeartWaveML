@@ -73,8 +73,8 @@ stages:
       size: 225142561
     - path: src/evaluate.py
       hash: md5
-      md5: 3e71af7baa05fa47e9d07b11814de673
-      size: 13175
+      md5: 95c4c07b9e4bc639ef96c02197868849
+      size: 15336
     - path: src/saved_models/modelCNNMLP.pt
       hash: md5
       md5: b0edcd1b865bac3e862365caf87af175
