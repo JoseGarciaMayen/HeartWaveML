@@ -1,6 +1,10 @@
 import argparse
 import importlib
 
+DEFAULT_MODEL = "wave_seq_transformer"
+DEFAULT_TUNE_MODEL = "xgb"
+DEFAULT_EVAL_MODEL = "all"
+
 
 def _train_wave_seq_transformer():
     from src.config import WAVE_SEQ
@@ -68,7 +72,26 @@ def _load_class(module_path: str, class_name: str):
     return getattr(module, class_name)
 
 
-def tune(model_key: str):
+def data(mode: str = "deterministic") -> None:
+    from src.data.download_dataset import download_and_extract
+    from src.data.generate_data import generateData
+    from src.data.generate_sequences import generate_sequences
+
+    print("\n--- Preparing dataset ---")
+    download_and_extract()
+    generateData(data=mode)
+    generate_sequences()
+
+
+def serve(host: str = "0.0.0.0", port: int = 8000) -> None:
+    import uvicorn
+
+    from src.api import app
+
+    uvicorn.run(app, host=host, port=port)
+
+
+def tune(model_key: str = DEFAULT_TUNE_MODEL):
     cfg = MODELS[model_key]
     if "tuner" not in cfg:
         raise SystemExit(
@@ -80,7 +103,7 @@ def tune(model_key: str):
     cls().run(**kwargs)
 
 
-def train(model_key: str):
+def train(model_key: str = DEFAULT_MODEL):
     cfg = MODELS[model_key]
     print(f"\n--- Training {model_key} ---")
     if "train_fn" in cfg:
@@ -90,12 +113,14 @@ def train(model_key: str):
     cls().train()
 
 
-def run(model_key: str):
-    tune(model_key)
+def run(model_key: str = DEFAULT_MODEL):
+    if "tuner" in MODELS[model_key]:
+        tune(model_key)
     train(model_key)
+    evaluate(model_key)
 
 
-def evaluate(model_key: str):
+def evaluate(model_key: str = DEFAULT_EVAL_MODEL):
     import src.evaluate as ev
 
     print(f"\n--- Evaluating {model_key} ---")
@@ -106,29 +131,72 @@ def evaluate(model_key: str):
             raise SystemExit(
                 f"'{model_key}' not in EVAL_CONFIG. Choose from: {', '.join(ev.EVAL_CONFIG)}"
             )
-        ev.evaluate_model(model_key)
+        test_res = ev.evaluate_model(model_key, split="test")
+        cv_f1 = ev.evaluate_model(model_key, split="cv")["f1_macro"]
+        ev.update_metrics_file(model_key, test_res, cv_f1)
 
 
-def main():
+def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(
         prog="pipeline",
-        description="Tune, train, and evaluate ECG classification models.",
+        description="Prepare data, tune, train, evaluate, and serve ECG classification models.",
     )
-    parser.add_argument("command", choices=["tune", "train", "run", "evaluate"])
+    parser.add_argument("command", choices=["data", "tune", "train", "run", "evaluate", "serve"])
     parser.add_argument(
         "model",
+        nargs="?",
+        default=None,
         help=f"Model to use: {', '.join(MODELS)} or 'all'",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--mode",
+        default="deterministic",
+        choices=["deterministic", "no_feat", "feat", "all"],
+        help="Dataset generation mode for 'data' (default: deterministic)",
+    )
+    parser.add_argument(
+        "--host",
+        default="0.0.0.0",
+        help="Bind host for 'serve' (default: 0.0.0.0)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Bind port for 'serve' (default: 8000)",
+    )
+    args = parser.parse_args(argv)
 
-    if args.command == "evaluate":
-        evaluate(args.model)
+    if args.command == "data":
+        if args.model is not None:
+            parser.error("'data' does not accept a model argument.")
+        data(mode=args.mode)
         return
 
-    if args.model != "all" and args.model not in MODELS:
-        parser.error(f"Unknown model '{args.model}'. Choose from: {', '.join(MODELS)} or 'all'")
+    if args.command == "serve":
+        if args.model is not None:
+            parser.error("'serve' does not accept a model argument.")
+        serve(host=args.host, port=args.port)
+        return
 
-    keys = list(MODELS) if args.model == "all" else [args.model]
+    if args.command == "evaluate":
+        evaluate(args.model or DEFAULT_EVAL_MODEL)
+        return
+
+    default_target = DEFAULT_TUNE_MODEL if args.command == "tune" else DEFAULT_MODEL
+    target = args.model or default_target
+    if target != "all" and target not in MODELS:
+        parser.error(f"Unknown model '{target}'. Choose from: {', '.join(MODELS)} or 'all'")
+
+    if target == "all":
+        keys = (
+            [k for k, v in MODELS.items() if "tuner" in v]
+            if args.command == "tune"
+            else list(MODELS)
+        )
+    else:
+        keys = [target]
+
     action = {"tune": tune, "train": train, "run": run}[args.command]
     for key in keys:
         action(key)

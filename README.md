@@ -132,18 +132,24 @@ This will fetch the models and datasets tracked with DVC and install dependencie
 If you prefer to generate the dataset and train the models yourself:
 ```bash
 pip install -r requirements-dev.txt
-# 1. generate datasets with the patient-wise split
-python -m src.data.generate_data --mode deterministic
-python -m src.data.generate_sequences
-# 2. train the production 5-fold WaveSeq-Transformer (or legacy baselines)
-python -m src.pipeline train wave_seq_transformer
-python -m src.training.cv_wave_seq --temporal-type transformer --feature-mode patient_rel_q80_clean --wave-mode raw --window 45 --ref-drop-prob 0.1 --ref-shift-prob 0.05 --s-burst-prob 0.15 --save-folds --save-dir src/saved_models/wave_seq_transformer
+make data        # download MIT-BIH and build base/feat/seq datasets
+make train       # train the production 5-fold WaveSeq-Transformer
+make eval        # evaluate trained models and refresh metrics.json
+make serve       # start the FastAPI server at http://localhost:8000
 ```
-Then serve the API with:
+To target a specific model (`wave_seq_transformer`, `cnn_mlp`, `seq2seq`, `transformer`, `tcn`, `xgb`), pass `MODEL=<name>`:
 ```bash
-python -m src.api
+make train MODEL=transformer
+make eval MODEL=transformer
 ```
-This is the recommended option if you want to use this repo as a template to train your own models and try other combinations. Available models: `wave_seq_transformer`, `cnn_mlp`, `seq2seq`, `transformer`, `tcn`, `xgb` (swap `wave_seq_transformer` for any of them in the commands above).
+Or invoke the Python CLI directly without `make`:
+```bash
+python -m src.pipeline data
+python -m src.pipeline train wave_seq_transformer
+python -m src.pipeline evaluate all
+python -m src.pipeline serve
+```
+Run `make help` to see all shortcuts (including `make ci` and `make format`).
 
 ### 4. Train on Kaggle with Remote Bridge
 
@@ -224,7 +230,7 @@ HeartWaveML/
 │   ├── api.py                    # API to serve the model
 │   ├── config.py                 # Loads config.yaml
 │   ├── evaluate.py               # Model evaluation
-│   ├── pipeline.py               # Local CLI for tune/train/evaluate
+│   ├── pipeline.py               # Local CLI for data/tune/train/run/evaluate/serve
 │   ├── predict.py                # Run predictions on new data
 │   ├── preprocessing.py          # Data preprocessing functions
 │   └── utils.py                  # Helper functions (filters, class weights, Telegram)
@@ -241,7 +247,7 @@ HeartWaveML/
 ├── dvc.lock                      # Exact DVC state for data/pipelines
 ├── dvc.yaml                      # DVC pipeline definitions
 ├── LICENSE                       # Project license
-├── Makefile                      # `make ci` (lint + format check + tests)
+├── Makefile                      # Shortcuts: make help, data, train, eval, serve, format, ci
 ├── pytest.ini                    # pytest configuration
 ├── README.md                     # Main documentation
 ├── requirements.txt              # Core dependencies
