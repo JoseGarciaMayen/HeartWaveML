@@ -11,14 +11,7 @@ assets/
 data/raw/
 data/interim/
 data/processed/
-data/processed/base/
-data/processed/seq/
-data/processed/feat/mitbih_test_features.csv
 src/saved_models/
-outputs/
-wandb/
-mlruns/
-mlartifacts/
 *.pt
 *.pth
 *.ckpt

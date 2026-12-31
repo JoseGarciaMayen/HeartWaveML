@@ -26,16 +26,21 @@ jobs:
       - name: Setup DVC
         uses: iterative/setup-dvc@v1
 
-      - name: Configure DVC
-        run: |
-          dvc remote modify origin --local access_key_id ${{ secrets.DAGSHUB_KEY_ID }}
-          dvc remote modify origin --local secret_access_key ${{ secrets.DAGSHUB_SECRET_ID }}
-
       - name: DVC Pull models for integration tests
-        run: dvc pull -f -r origin src/saved_models/wave_seq_transformer src/saved_models/modelTransformer.pt src/saved_models/scaler_seq.joblib
+        env:
+          DAGSHUB_KEY_ID: ${{ secrets.DAGSHUB_KEY_ID }}
+          DAGSHUB_SECRET_ID: ${{ secrets.DAGSHUB_SECRET_ID }}
+        run: |
+          if [ -n "$DAGSHUB_KEY_ID" ] && [ -n "$DAGSHUB_SECRET_ID" ]; then
+            dvc remote modify origin --local access_key_id "$DAGSHUB_KEY_ID"
+            dvc remote modify origin --local secret_access_key "$DAGSHUB_SECRET_ID"
+            dvc pull -f -r origin src/saved_models/wave_seq_transformer src/saved_models/modelTransformer.pt src/saved_models/scaler_seq.joblib
+          else
+            echo "DVC secrets not available; skipping model pull for integration tests."
+          fi
 
       - name: Install test dependencies
-        run: pip install -r requirements_api.txt pytest httpx ruff pyyaml
+        run: pip install -r requirements_api.txt pytest httpx ruff wfdb
 
       - name: Lint with ruff
         run: ruff check .
@@ -48,6 +53,7 @@ jobs:
 
   build:
     needs: test
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
 
     steps:

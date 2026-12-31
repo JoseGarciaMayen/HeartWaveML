@@ -2,7 +2,7 @@ notebook = "https://www.kaggle.com/code/OWNER/NOTEBOOK/edit"
 remote_dir = "/kaggle/working/HeartWaveML"
 entrypoint = "src/training/train_xgb.py"
 install = true
-pull = ["src/saved_models/", "outputs/"]
+pull = ["src/saved_models/"]
 pull_dir = "remote-bridge"
 
 [runtime]

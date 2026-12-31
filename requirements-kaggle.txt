@@ -11,4 +11,5 @@ xgboost>=3,<4
 torch>=2.5,<3
 pyyaml>=6,<7
 python-dotenv>=1,<2
+requests>=2.31,<3
 wfdb>=4,<5

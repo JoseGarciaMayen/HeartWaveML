@@ -3,4 +3,5 @@ jupyter==1.0.0
 pytest==8.4.1
 httpx==0.28.1
 ruff==0.15.17
-pathspec==0.12.1
+pathspec==0.12.1  # pinned for dvc 3.62 compatibility
+clearml-agent
