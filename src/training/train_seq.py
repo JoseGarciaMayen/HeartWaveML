@@ -11,6 +11,12 @@ from src.models.datasets import EcgWindowDataset, make_dataloader
 from src.models.engine import evaluate_loader, fit, resolve_device, seed_everything
 from src.models.factory import build_model
 from src.models.losses import SequenceCrossEntropyLoss, class_weights_tensor
+from src.tracking import (
+    clearml_log_metrics,
+    clearml_log_params,
+    finish_clearml,
+    init_clearml,
+)
 
 DEFAULT_SEQ_DIR = "data/processed/seq"
 DEFAULT_CANDIDATES_DIR = "src/saved_models/candidates"
@@ -203,39 +209,57 @@ def train_sequence_model(
     if verbose:
         print(f"Training {model_type} on {target_device} (seed={seed}) with config: {cfg}")
 
-    result = fit(
-        model,
-        train_loader,
-        val_loader,
-        optimizer,
-        loss_fn,
-        epochs=int(cfg["epochs"]),
-        device=target_device,
-        center_idx=center_idx,
-        patience=int(cfg["patience"]),
-        grad_clip=cfg.get("grad_clip"),
-        checkpoint_path=out_path,
-        model_type=model_type,
-        model_config=model_config,
-        verbose=verbose,
-    )
+    task = init_clearml(f"{model_type}_training", tags=[model_type])
+    if task is not None:
+        clearml_log_params({**cfg, "seed": seed, "n_features": n_features}, task=task)
 
     test_metrics: dict[str, float] | None = None
-    if eval_test and (Path(seq_dir) / "test_X.npy").exists():
-        test_ds = EcgWindowDataset.from_npy(seq_dir, "test")
-        test_loader = make_dataloader(
-            test_ds,
-            batch_size=512,
-            shuffle=False,
-            pin_memory=pin_memory,
-        )
-        test_metrics = evaluate_loader(
+    failed = False
+    try:
+        result = fit(
             model,
-            test_loader,
-            target_device,
+            train_loader,
+            val_loader,
+            optimizer,
+            loss_fn,
+            epochs=int(cfg["epochs"]),
+            device=target_device,
             center_idx=center_idx,
-            loss_fn=None,
+            patience=int(cfg["patience"]),
+            grad_clip=cfg.get("grad_clip"),
+            checkpoint_path=out_path,
+            model_type=model_type,
+            model_config=model_config,
+            verbose=verbose,
+            clearml_task=task,
         )
+
+        if eval_test and (Path(seq_dir) / "test_X.npy").exists():
+            test_ds = EcgWindowDataset.from_npy(seq_dir, "test")
+            test_loader = make_dataloader(
+                test_ds,
+                batch_size=512,
+                shuffle=False,
+                pin_memory=pin_memory,
+            )
+            test_metrics = evaluate_loader(
+                model,
+                test_loader,
+                target_device,
+                center_idx=center_idx,
+                loss_fn=None,
+            )
+
+        if task is not None:
+            logged = {f"val_{k}": v for k, v in result.best_metrics.items()}
+            if test_metrics is not None:
+                logged.update({f"test_{k}": v for k, v in test_metrics.items()})
+            clearml_log_metrics(logged, task=task)
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_clearml(task, failed=failed)
 
     if verbose:
         _print_summary(

@@ -1,0 +1,13 @@
+[Unit]
+Description=ClearML Agent %i (HeartWaveML)
+After=network.target
+
+[Service]
+WorkingDirectory=<REPO_PATH>
+Environment=HEARTWAVEML_REPO=<REPO_PATH>
+ExecStart=<REPO_PATH>/.venv/bin/clearml-agent daemon --queue default
+Restart=always
+User=<USER>
+
+[Install]
+WantedBy=multi-user.target

@@ -46,6 +46,8 @@ def create_child_task(task_name: str, task_type: str = "training", tags: list[st
     except ImportError:
         return None
     try:
+        if os.getenv("CLEARML_OFFLINE", "").lower() in ("1", "true"):
+            Task.set_offline(True)
         parent = Task.current_task()
         project = parent.get_project_name() if parent else PROJECT_NAME
         task = Task.create(project_name=project, task_name=task_name, task_type=task_type)
@@ -60,8 +62,24 @@ def create_child_task(task_name: str, task_type: str = "training", tags: list[st
         return None
 
 
+def finish_clearml(task, failed: bool = False) -> None:
+    if task is None:
+        return
+    try:
+        if failed:
+            task.mark_stopped()
+        else:
+            task.mark_completed()
+        task.close()
+    except Exception as e:
+        print(f"[ClearML] finish skipped: {e}")
+
+
 def clearml_log_params(params: dict, name: str = "General", task=None) -> None:
-    from clearml import Task
+    try:
+        from clearml import Task
+    except ImportError:
+        return
 
     task = task or Task.current_task()
     if task is None:
@@ -70,7 +88,10 @@ def clearml_log_params(params: dict, name: str = "General", task=None) -> None:
 
 
 def clearml_log_metrics(metrics: dict, task=None) -> None:
-    from clearml import Task
+    try:
+        from clearml import Task
+    except ImportError:
+        return
 
     task = task or Task.current_task()
     if task is None:
@@ -88,6 +109,7 @@ def clearml_get_best_params(experiment_name: str, run_id: str | None = None) -> 
         return task.get_parameters_as_dict(cast=True).get("General", {})
 
     tasks = Task.get_tasks(
+        project_name=PROJECT_NAME,
         tags=[experiment_name],
         task_filter={"type": ["optimizer"], "status": ["completed"]},
     )

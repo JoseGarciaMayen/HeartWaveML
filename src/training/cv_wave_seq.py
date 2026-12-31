@@ -24,6 +24,12 @@ from src.models.engine import (
 )
 from src.models.factory import build_model
 from src.models.losses import build_sequence_loss
+from src.tracking import (
+    clearml_log_metrics,
+    clearml_log_params,
+    finish_clearml,
+    init_clearml,
+)
 from src.training.cv_seq import (
     METRIC_KEYS,
     _build_optimizer,
@@ -92,6 +98,7 @@ def run_wave_sequence_cv(
     }
     if params:
         cfg.update(params)
+    cfg["temporal_type"] = temporal_type
 
     loss_scope = str(cfg["loss_scope"])
     if loss_scope not in {"seq", "center"}:
@@ -139,166 +146,205 @@ def run_wave_sequence_cv(
     oof_records_list: list[np.ndarray] = []
     oof_folds_list: list[np.ndarray] = []
 
-    for fold in iter_wave_sequence_folds(
-        X_wave, X_tab, y, records, window=window, n_splits=n_splits
-    ):
-        fold_seed = seed + fold.fold
-        seed_everything(fold_seed)
-
-        assert fold.scaler is not None
-        train_loader = WaveSeqBatchLoader(
-            fold.X_train_wave,
-            fold.X_train_tab,
-            fold.y_train,
-            fold.train_window_idxs,
-            batch_size=int(cfg["batch_size"]),
-            device=target_device,
-            shuffle=True,
-            seed=fold_seed,
-            use_seq_targets=use_seq_targets,
-            stride=int(cfg["train_stride"]),
-            ref_drop_prob=ref_drop_prob,
-            ref_shift_prob=ref_shift_prob,
-            morph_rel_indices=morph_rel_indices if use_ref_or_burst else None,
-            tmpl_indices=tmpl_indices if use_ref_or_burst else None,
-            scaler_mean=fold.scaler.mean_ if use_ref_or_burst else None,
-            scaler_scale=fold.scaler.scale_ if use_ref_or_burst else None,
-            s_burst_prob=s_burst_prob,
-            beat_records=fold.train_beat_records if s_burst_prob > 0.0 else None,
-        )
-        val_loader = WaveSeqBatchLoader(
-            fold.X_val_wave,
-            fold.X_val_tab,
-            fold.y_val,
-            fold.val_window_idxs,
-            batch_size=int(cfg["val_batch_size"]),
-            device=target_device,
-            shuffle=False,
-            use_seq_targets=use_seq_targets,
-            stride=1,
-        )
-
-        model_config = {
-            "n_tab": n_tab,
-            "in_channels": in_channels,
-            "wave_dim": int(cfg["wave_dim"]),
-            "tab_dim": int(cfg["tab_dim"]),
-            "temporal_type": temporal_type,
-            "temporal_blocks": int(cfg["temporal_blocks"]),
-            "kernel_size": int(cfg["kernel_size"]),
-            "num_heads": int(cfg["num_heads"]),
-            "ff_dim": int(cfg["ff_dim"]),
-            "dropout": float(cfg["dropout"]),
-            "num_classes": 3,
-            "head_units": int(cfg["head_units"]),
-            "max_len": max(512, int(window)),
-        }
-        model = build_model("wave_seq", model_config)
-        loss_fn = build_sequence_loss(
-            str(cfg["loss"]),
-            fold.y_train,
-            device=target_device,
-            weight_power=float(cfg["weight_power"]),
-            focal_gamma=float(cfg["focal_gamma"]),
-            label_smoothing=float(cfg["label_smoothing"]),
-        )
-        optimizer = _build_optimizer(model, cfg)
-        scheduler = _build_scheduler(optimizer, cfg)
-
-        if verbose:
-            print(
-                f"\n[CV {fold.fold + 1}/{n_splits}] wave_seq_{temporal_type} on {target_device} "
-                f"(wave_mode={wave_mode}, in_ch={in_channels}, val_recs={fold.val_records}, "
-                f"n_train={len(fold.y_train)}, n_val={len(fold.y_val)}, "
-                f"stride={cfg['train_stride']})"
-            )
-
-        result = fit(
-            model,
-            train_loader,
-            val_loader,
-            optimizer,
-            loss_fn,
-            epochs=int(cfg["epochs"]),
-            device=target_device,
-            center_idx=center_idx,
-            dual_input=True,
-            patience=int(cfg["patience"]),
-            grad_clip=cfg.get("grad_clip"),
-            scheduler=scheduler,
-            use_amp=use_amp,
-            checkpoint_path=None,
-            model_type="wave_seq",
-            model_config=model_config,
-            verbose=fold_verbose,
-        )
-
-        if save_folds and save_dir is not None:
-            assert fold.scaler is not None
-            save_checkpoint(
-                Path(save_dir) / "folds" / f"fold_{fold.fold}.pt",
-                model,
-                model_type="wave_seq",
-                config=model_config,
-                best_f1_macro=result.best_f1_macro,
-                epoch=result.best_epoch,
-                extra={
-                    "fold": int(fold.fold),
-                    "train_records": list(fold.train_records),
-                    "val_records": list(fold.val_records),
-                    "feature_mode": str(feature_mode),
-                    "wave_mode": str(wave_mode),
-                    "feature_cols": list(feature_cols),
-                    "window": int(window),
-                    "scaler_mean": fold.scaler.mean_.astype(float).tolist(),
-                    "scaler_scale": fold.scaler.scale_.astype(float).tolist(),
-                },
-            )
-
-        val_logits, val_y = predict_logits(
-            model,
-            val_loader,
-            target_device,
-            center_idx=center_idx,
-            dual_input=True,
-            use_amp=use_amp,
-        )
-        metrics = compute_metrics(val_y, np.argmax(val_logits, axis=1))
-        counts = np.bincount(val_y, minlength=3)
-
-        fold_results.append(
+    task = init_clearml(
+        f"wave_seq_{temporal_type}_cv",
+        tags=[f"wave_seq_{temporal_type}", feature_mode, wave_mode],
+    )
+    if task is not None:
+        clearml_log_params(
             {
-                "fold": int(fold.fold),
-                "val_records": list(fold.val_records),
-                "n_val": int(len(val_y)),
-                "n_N": int(counts[0]),
-                "n_S": int(counts[1]),
-                "n_V": int(counts[2]),
-                "best_epoch": int(result.best_epoch),
-                "metrics": {k: float(metrics[k]) for k in METRIC_KEYS},
-            }
+                **cfg,
+                "feature_mode": str(feature_mode),
+                "wave_mode": str(wave_mode),
+                "window": int(window),
+                "n_splits": int(n_splits),
+                "seed": int(seed),
+            },
+            task=task,
         )
-        oof_logits_list.append(val_logits)
-        oof_y_list.append(val_y)
-        oof_records_list.append(np.asarray(fold.val_beat_records, dtype=str))
-        oof_folds_list.append(np.full(len(val_y), fold.fold, dtype=np.int64))
 
-        del model, optimizer, scheduler, train_loader, val_loader
-        if target_device.type == "cuda":
-            torch.cuda.empty_cache()
+    failed = False
+    try:
+        for fold in iter_wave_sequence_folds(
+            X_wave, X_tab, y, records, window=window, n_splits=n_splits
+        ):
+            fold_seed = seed + fold.fold
+            seed_everything(fold_seed)
 
-    oof_logits = np.concatenate(oof_logits_list, axis=0)
-    oof_y = np.concatenate(oof_y_list, axis=0)
-    oof_records = np.concatenate(oof_records_list, axis=0)
-    oof_folds = np.concatenate(oof_folds_list, axis=0)
+            assert fold.scaler is not None
+            train_loader = WaveSeqBatchLoader(
+                fold.X_train_wave,
+                fold.X_train_tab,
+                fold.y_train,
+                fold.train_window_idxs,
+                batch_size=int(cfg["batch_size"]),
+                device=target_device,
+                shuffle=True,
+                seed=fold_seed,
+                use_seq_targets=use_seq_targets,
+                stride=int(cfg["train_stride"]),
+                ref_drop_prob=ref_drop_prob,
+                ref_shift_prob=ref_shift_prob,
+                morph_rel_indices=morph_rel_indices if use_ref_or_burst else None,
+                tmpl_indices=tmpl_indices if use_ref_or_burst else None,
+                scaler_mean=fold.scaler.mean_ if use_ref_or_burst else None,
+                scaler_scale=fold.scaler.scale_ if use_ref_or_burst else None,
+                s_burst_prob=s_burst_prob,
+                beat_records=fold.train_beat_records if s_burst_prob > 0.0 else None,
+                s_burst_invert_prob=float(cfg.get("s_burst_invert_prob", 0.75)),
+            )
+            val_loader = WaveSeqBatchLoader(
+                fold.X_val_wave,
+                fold.X_val_tab,
+                fold.y_val,
+                fold.val_window_idxs,
+                batch_size=int(cfg["val_batch_size"]),
+                device=target_device,
+                shuffle=False,
+                use_seq_targets=use_seq_targets,
+                stride=1,
+            )
 
-    oof_metrics = {
-        k: float(v) for k, v in compute_metrics(oof_y, np.argmax(oof_logits, axis=1)).items()
-    }
-    fold_mean = {k: float(np.mean([fr["metrics"][k] for fr in fold_results])) for k in METRIC_KEYS}
-    fold_std = {
-        k: float(np.std([fr["metrics"][k] for fr in fold_results], ddof=0)) for k in METRIC_KEYS
-    }
+            model_config = {
+                "n_tab": n_tab,
+                "in_channels": in_channels,
+                "wave_dim": int(cfg["wave_dim"]),
+                "tab_dim": int(cfg["tab_dim"]),
+                "temporal_type": temporal_type,
+                "temporal_blocks": int(cfg["temporal_blocks"]),
+                "kernel_size": int(cfg["kernel_size"]),
+                "num_heads": int(cfg["num_heads"]),
+                "ff_dim": int(cfg["ff_dim"]),
+                "dropout": float(cfg["dropout"]),
+                "num_classes": 3,
+                "head_units": int(cfg["head_units"]),
+                "max_len": max(512, int(window)),
+            }
+            model = build_model("wave_seq", model_config)
+            loss_fn = build_sequence_loss(
+                str(cfg["loss"]),
+                fold.y_train,
+                device=target_device,
+                weight_power=float(cfg["weight_power"]),
+                focal_gamma=float(cfg["focal_gamma"]),
+                label_smoothing=float(cfg["label_smoothing"]),
+            )
+            optimizer = _build_optimizer(model, cfg)
+            scheduler = _build_scheduler(optimizer, cfg)
+
+            if verbose:
+                print(
+                    f"\n[CV {fold.fold + 1}/{n_splits}] wave_seq_{temporal_type} on {target_device} "
+                    f"(wave_mode={wave_mode}, in_ch={in_channels}, val_recs={fold.val_records}, "
+                    f"n_train={len(fold.y_train)}, n_val={len(fold.y_val)}, "
+                    f"stride={cfg['train_stride']})"
+                )
+
+            result = fit(
+                model,
+                train_loader,
+                val_loader,
+                optimizer,
+                loss_fn,
+                epochs=int(cfg["epochs"]),
+                device=target_device,
+                center_idx=center_idx,
+                dual_input=True,
+                patience=int(cfg["patience"]),
+                grad_clip=cfg.get("grad_clip"),
+                scheduler=scheduler,
+                use_amp=use_amp,
+                checkpoint_path=None,
+                model_type="wave_seq",
+                model_config=model_config,
+                verbose=fold_verbose,
+                clearml_task=task,
+                log_prefix=f"fold_{fold.fold}/",
+            )
+
+            if save_folds and save_dir is not None:
+                assert fold.scaler is not None
+                save_checkpoint(
+                    Path(save_dir) / "folds" / f"fold_{fold.fold}.pt",
+                    model,
+                    model_type="wave_seq",
+                    config=model_config,
+                    best_f1_macro=result.best_f1_macro,
+                    epoch=result.best_epoch,
+                    extra={
+                        "fold": int(fold.fold),
+                        "train_records": list(fold.train_records),
+                        "val_records": list(fold.val_records),
+                        "feature_mode": str(feature_mode),
+                        "wave_mode": str(wave_mode),
+                        "feature_cols": list(feature_cols),
+                        "window": int(window),
+                        "scaler_mean": fold.scaler.mean_.astype(float).tolist(),
+                        "scaler_scale": fold.scaler.scale_.astype(float).tolist(),
+                    },
+                )
+
+            val_logits, val_y = predict_logits(
+                model,
+                val_loader,
+                target_device,
+                center_idx=center_idx,
+                dual_input=True,
+                use_amp=use_amp,
+            )
+            metrics = compute_metrics(val_y, np.argmax(val_logits, axis=1))
+            counts = np.bincount(val_y, minlength=3)
+
+            fold_results.append(
+                {
+                    "fold": int(fold.fold),
+                    "val_records": list(fold.val_records),
+                    "n_val": int(len(val_y)),
+                    "n_N": int(counts[0]),
+                    "n_S": int(counts[1]),
+                    "n_V": int(counts[2]),
+                    "best_epoch": int(result.best_epoch),
+                    "metrics": {k: float(metrics[k]) for k in METRIC_KEYS},
+                }
+            )
+            oof_logits_list.append(val_logits)
+            oof_y_list.append(val_y)
+            oof_records_list.append(np.asarray(fold.val_beat_records, dtype=str))
+            oof_folds_list.append(np.full(len(val_y), fold.fold, dtype=np.int64))
+
+            del model, optimizer, scheduler, train_loader, val_loader
+            if target_device.type == "cuda":
+                torch.cuda.empty_cache()
+
+        oof_logits = np.concatenate(oof_logits_list, axis=0)
+        oof_y = np.concatenate(oof_y_list, axis=0)
+        oof_records = np.concatenate(oof_records_list, axis=0)
+        oof_folds = np.concatenate(oof_folds_list, axis=0)
+
+        oof_metrics = {
+            k: float(v) for k, v in compute_metrics(oof_y, np.argmax(oof_logits, axis=1)).items()
+        }
+        fold_mean = {
+            k: float(np.mean([fr["metrics"][k] for fr in fold_results])) for k in METRIC_KEYS
+        }
+        fold_std = {
+            k: float(np.std([fr["metrics"][k] for fr in fold_results], ddof=0)) for k in METRIC_KEYS
+        }
+
+        if task is not None:
+            clearml_log_metrics(
+                {
+                    **{f"oof_{k}": v for k, v in oof_metrics.items()},
+                    **{f"fold_mean_{k}": v for k, v in fold_mean.items()},
+                    **{f"fold_std_{k}": v for k, v in fold_std.items()},
+                },
+                task=task,
+            )
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_clearml(task, failed=failed)
 
     out_dir = Path(save_dir) if save_dir is not None else None
     summary = {

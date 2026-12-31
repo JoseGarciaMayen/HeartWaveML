@@ -3,7 +3,6 @@ if __name__ == "__main__":
 
     configure_runtime()
 
-import optuna
 from sklearn.metrics import f1_score
 from xgboost import XGBClassifier
 
@@ -52,7 +51,7 @@ class TunerXGB(TunerBase):
         model.fit(self.X_train, self.y_train, sample_weight=self.sw_train, verbose=False)
 
         y_pred = model.predict(self.X_cv)
-        val_f1 = f1_score(self.y_cv, y_pred, average="macro", zero_division=0)
+        val_f1 = f1_score(self.y_cv, y_pred, average="macro", labels=[0, 1, 2], zero_division=0)
         val_f1_per = f1_score(self.y_cv, y_pred, average=None, labels=[0, 1, 2], zero_division=0)
 
         clearml_log_metrics(
@@ -72,5 +71,4 @@ class TunerXGB(TunerBase):
 
 
 if __name__ == "__main__":
-    pruner = optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=10)
-    TunerXGB().run(pruner=pruner)
+    TunerXGB().run()

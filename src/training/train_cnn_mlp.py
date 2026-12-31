@@ -10,6 +10,12 @@ from src.models.datasets import BeatDataset, make_dataloader
 from src.models.engine import evaluate_loader, fit, resolve_device, seed_everything
 from src.models.factory import build_model
 from src.models.losses import FocalLoss, class_weights_tensor
+from src.tracking import (
+    clearml_log_metrics,
+    clearml_log_params,
+    finish_clearml,
+    init_clearml,
+)
 
 DEFAULT_TRAIN_CSV = "data/processed/feat/mitbih_train_features.csv"
 DEFAULT_CV_CSV = "data/processed/feat/mitbih_cv_features.csv"
@@ -133,40 +139,60 @@ def train_cnn_mlp(
     if verbose:
         print(f"Training cnn_mlp on {target_device} (seed={seed}) with config: {cfg}")
 
-    result = fit(
-        model,
-        train_loader,
-        val_loader,
-        optimizer,
-        loss_fn,
-        epochs=int(cfg["epochs"]),
-        device=target_device,
-        center_idx=None,
-        dual_input=True,
-        patience=int(cfg["patience"]),
-        checkpoint_path=Path(checkpoint_path),
-        model_type="cnn_mlp",
-        model_config=model_config,
-        verbose=verbose,
-    )
+    task = init_clearml("cnn_mlp_training", tags=["cnn_mlp"])
+    if task is not None:
+        clearml_log_params(
+            {**cfg, "seed": seed, "signal_len": signal_len, "n_tab": n_tab}, task=task
+        )
 
     test_metrics: dict[str, float] | None = None
-    if eval_test and Path(test_csv).exists():
-        test_ds = BeatDataset.from_csv(test_csv, signal_len=signal_len)
-        test_loader = make_dataloader(
-            test_ds,
-            batch_size=512,
-            shuffle=False,
-            pin_memory=pin_memory,
-        )
-        test_metrics = evaluate_loader(
+    failed = False
+    try:
+        result = fit(
             model,
-            test_loader,
-            target_device,
+            train_loader,
+            val_loader,
+            optimizer,
+            loss_fn,
+            epochs=int(cfg["epochs"]),
+            device=target_device,
             center_idx=None,
             dual_input=True,
-            loss_fn=None,
+            patience=int(cfg["patience"]),
+            checkpoint_path=Path(checkpoint_path),
+            model_type="cnn_mlp",
+            model_config=model_config,
+            verbose=verbose,
+            clearml_task=task,
         )
+
+        if eval_test and Path(test_csv).exists():
+            test_ds = BeatDataset.from_csv(test_csv, signal_len=signal_len)
+            test_loader = make_dataloader(
+                test_ds,
+                batch_size=512,
+                shuffle=False,
+                pin_memory=pin_memory,
+            )
+            test_metrics = evaluate_loader(
+                model,
+                test_loader,
+                target_device,
+                center_idx=None,
+                dual_input=True,
+                loss_fn=None,
+            )
+
+        if task is not None:
+            logged = {f"val_{k}": v for k, v in result.best_metrics.items()}
+            if test_metrics is not None:
+                logged.update({f"test_{k}": v for k, v in test_metrics.items()})
+            clearml_log_metrics(logged, task=task)
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_clearml(task, failed=failed)
 
     if verbose:
         _print_summary(result.best_epoch, result.best_metrics, test_metrics, result.checkpoint_path)

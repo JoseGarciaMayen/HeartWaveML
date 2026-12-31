@@ -320,7 +320,12 @@ def apply_saved_scaler(X: np.ndarray, extra: dict) -> np.ndarray:
     return ((x_arr - mean[None, :]) / safe_scale[None, :]).astype(np.float32)
 
 
-def _log_clearml_epoch(epoch: int, row: dict[str, float], clearml_task=None) -> None:
+def _log_clearml_epoch(
+    epoch: int,
+    row: dict[str, float],
+    clearml_task=None,
+    title_prefix: str = "",
+) -> None:
     task = clearml_task
     if task is None:
         try:
@@ -335,7 +340,16 @@ def _log_clearml_epoch(epoch: int, row: dict[str, float], clearml_task=None) -> 
     for key, value in row.items():
         if key == "epoch":
             continue
-        series, title = ("val", key[4:]) if key.startswith("val_") else ("train", key)
+        if key == "train_loss":
+            series, title = "train", f"{title_prefix}loss"
+        elif key == "val_loss":
+            series, title = "val", f"{title_prefix}loss"
+        elif key.startswith("val_"):
+            series, title = "val", f"{title_prefix}{key[4:]}"
+        elif key.startswith("train_"):
+            series, title = "train", f"{title_prefix}{key[6:]}"
+        else:
+            series, title = "train", f"{title_prefix}{key}"
         logger.report_scalar(title=title, series=series, value=float(value), iteration=epoch - 1)
 
 
@@ -359,6 +373,7 @@ def fit(
     model_config: dict | None = None,
     verbose: bool = True,
     clearml_task=None,
+    log_prefix: str = "",
 ) -> TrainResult:
     target_device = resolve_device(device)
     model.to(target_device)
@@ -407,7 +422,7 @@ def fit(
         if "val_loss" in val_metrics:
             row["val_loss"] = val_metrics["val_loss"]
         history.append(row)
-        _log_clearml_epoch(epoch, row, clearml_task=clearml_task)
+        _log_clearml_epoch(epoch, row, clearml_task=clearml_task, title_prefix=log_prefix)
 
         if verbose:
             val_loss_str = f" val_loss={row['val_loss']:.4f}" if "val_loss" in row else ""

@@ -17,7 +17,7 @@ def run_tune(model_name: str) -> str:
     import os
     import sys
 
-    repo_path = os.environ.get("HEARTWAVEML_REPO", os.path.expanduser("~/HeartWaveML"))
+    repo_path = os.environ.get("HEARTWAVEML_REPO") or os.path.expanduser("~/HeartWaveML")
     sys.path.insert(0, repo_path)
     os.chdir(repo_path)
     from src.pipeline import tune
@@ -30,7 +30,7 @@ def run_train(model_name: str) -> str:
     import os
     import sys
 
-    repo_path = os.environ.get("HEARTWAVEML_REPO", os.path.expanduser("~/HeartWaveML"))
+    repo_path = os.environ.get("HEARTWAVEML_REPO") or os.path.expanduser("~/HeartWaveML")
     sys.path.insert(0, repo_path)
     os.chdir(repo_path)
     from src.pipeline import train
@@ -43,7 +43,7 @@ def run_evaluate(model_name: str) -> None:
     import os
     import sys
 
-    repo_path = os.environ.get("HEARTWAVEML_REPO", os.path.expanduser("~/HeartWaveML"))
+    repo_path = os.environ.get("HEARTWAVEML_REPO") or os.path.expanduser("~/HeartWaveML")
     sys.path.insert(0, repo_path)
     os.chdir(repo_path)
     from src.pipeline import evaluate
@@ -51,7 +51,18 @@ def run_evaluate(model_name: str) -> None:
     evaluate(model_name)
 
 
-def build_pipeline(model_name: str, queue: str = "default") -> PipelineController:
+def build_pipeline(
+    model_name: str,
+    queue: str = "default",
+    run_tuning: bool = False,
+) -> PipelineController:
+    from src.pipeline import MODELS
+
+    if run_tuning and "tuner" not in MODELS[model_name]:
+        raise ValueError(
+            f"'{model_name}' has no tuner. Omit --tune or configure it in config.yaml."
+        )
+
     packages = _read_requirements()
     step_project = f"HeartWaveML/{model_name}"
     pipe = PipelineController(
@@ -69,20 +80,26 @@ def build_pipeline(model_name: str, queue: str = "default") -> PipelineControlle
     # New Run edits of the 'queue' parameter override the CLI default here.
     resolved_queue = pipe.get_parameters().get("queue") or queue
     pipe.set_default_execution_queue(resolved_queue)
-    pipe.add_function_step(
-        name="tune",
-        function=run_tune,
-        function_kwargs={"model_name": "${pipeline.model_name}"},
-        function_return=["model_name"],
-        packages=packages,
-        project_name=step_project,
-    )
+    train_kwargs = {"model_name": "${pipeline.model_name}"}
+    train_parents: list[str] = []
+    if run_tuning:
+        pipe.add_function_step(
+            name="tune",
+            function=run_tune,
+            function_kwargs={"model_name": "${pipeline.model_name}"},
+            function_return=["model_name"],
+            packages=packages,
+            project_name=step_project,
+        )
+        train_kwargs = {"model_name": "${tune.model_name}"}
+        train_parents = ["tune"]
+
     pipe.add_function_step(
         name="train",
         function=run_train,
-        function_kwargs={"model_name": "${tune.model_name}"},
+        function_kwargs=train_kwargs,
         function_return=["model_name"],
-        parents=["tune"],
+        parents=train_parents or None,
         packages=packages,
         project_name=step_project,
     )
@@ -103,6 +120,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("model", choices=list(MODELS))
     parser.add_argument("--queue", default="default")
+    parser.add_argument(
+        "--tune",
+        action="store_true",
+        help="Include an Optuna tuning step before training (supported models only).",
+    )
     args = parser.parse_args()
-    pipe = build_pipeline(args.model, queue=args.queue)
+    pipe = build_pipeline(args.model, queue=args.queue, run_tuning=args.tune)
     pipe.start(queue=args.queue)

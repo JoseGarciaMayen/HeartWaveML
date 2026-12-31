@@ -19,9 +19,16 @@ class TunerBase(ABC):
 
     def load_data(self, train_path: str, cv_path: str):
         """Load train/cv CSVs. Return X_train, y_train, X_cv, y_cv."""
-        from src.utils import load_splits
+        import pandas as pd
 
-        return load_splits(train_path, cv_path)
+        train_df = pd.read_csv(train_path)
+        cv_df = pd.read_csv(cv_path)
+        return (
+            train_df.drop("class", axis=1),
+            train_df["class"],
+            cv_df.drop("class", axis=1),
+            cv_df["class"],
+        )
 
     @abstractmethod
     def objective(self, trial, task=None) -> float:
