@@ -392,3 +392,17 @@ def test_wave_seq_batch_loader_s_burst_augmentation_isolated_and_exact():
     assert np.array_equal(xt_e.numpy(), feats_orig[win_idxs[:8]])
     assert np.array_equal(yc_e.numpy(), y[:8])
     assert np.array_equal(ys_e.numpy(), y[win_idxs[:8]])
+
+
+def test_wave_seq_batch_loader_len_matches_iter_with_stride_and_shuffle():
+    rng = np.random.default_rng(9)
+    n = 17
+    waves = rng.normal(size=(n, 2, 16)).astype(np.float32)
+    feats = rng.normal(size=(n, 4)).astype(np.float32)
+    y = np.arange(n, dtype=np.int64) % 3
+    win_idxs = np.clip(np.arange(n)[:, None] + np.arange(-1, 2)[None, :], 0, n - 1)
+    for seed in range(20):
+        loader = WaveSeqBatchLoader(
+            waves, feats, y, win_idxs, batch_size=4, shuffle=True, seed=seed, stride=4
+        )
+        assert len(loader) == len(list(loader))

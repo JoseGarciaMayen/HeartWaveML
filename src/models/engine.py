@@ -95,7 +95,7 @@ def _collect_predictions(
     model.eval()
     logits_chunks: list[np.ndarray] = []
     y_chunks: list[np.ndarray] = []
-    total_loss = 0.0
+    total_loss_t = torch.zeros((), device=target_device, dtype=torch.float64)
     total_samples = 0
 
     if (
@@ -126,20 +126,19 @@ def _collect_predictions(
             for start in range(0, n_total, eval_batch):
                 end = min(start + eval_batch, n_total)
                 w_idx_raw = loader.window_idxs[start:end]
-                y_eval = loader.y_center[start:end].to(target_device, non_blocking=True)
-                y_target = (
-                    loader.y_center[w_idx_raw] if use_seq else loader.y_center[start:end]
-                ).to(target_device, non_blocking=True)
                 w_idx = w_idx_raw.to(target_device, non_blocking=True)
                 with torch.amp.autocast("cuda", enabled=amp_enabled):
                     logits = model.forward_temporal(beat_embs[w_idx])
                     if loss_fn is not None:
+                        y_target = (
+                            loader.y_center[w_idx_raw] if use_seq else loader.y_center[start:end]
+                        ).to(target_device, non_blocking=True)
                         loss_logits = _select_loss_logits(
                             logits, y_target, center_idx=center_idx, dual_input=True
                         )
                         loss = loss_fn(loss_logits, y_target)
-                        batch_size = int(y_eval.size(0))
-                        total_loss += float(loss.item()) * batch_size
+                        batch_size = end - start
+                        total_loss_t += loss.detach().double() * batch_size
                         total_samples += batch_size
 
                 eval_logits = (
@@ -148,10 +147,12 @@ def _collect_predictions(
                     else logits
                 )
                 logits_chunks.append(eval_logits.detach().float().cpu().numpy())
-                y_chunks.append(y_eval.detach().cpu().numpy())
 
-        avg_loss = (total_loss / max(total_samples, 1)) if loss_fn is not None else None
-        return np.concatenate(logits_chunks, axis=0), np.concatenate(y_chunks, axis=0), avg_loss
+        y_all = loader.y_center.detach().cpu().numpy()
+        avg_loss = (
+            float(total_loss_t.item()) / max(total_samples, 1) if loss_fn is not None else None
+        )
+        return np.concatenate(logits_chunks, axis=0), y_all, avg_loss
 
     with torch.inference_mode():
         for batch in loader:
@@ -165,7 +166,7 @@ def _collect_predictions(
                     )
                     loss = loss_fn(loss_logits, y_target)
                     batch_size = int(y_eval.size(0))
-                    total_loss += float(loss.item()) * batch_size
+                    total_loss_t += loss.detach().double() * batch_size
                     total_samples += batch_size
 
             eval_logits = (
@@ -176,7 +177,7 @@ def _collect_predictions(
             logits_chunks.append(eval_logits.detach().float().cpu().numpy())
             y_chunks.append(y_eval.detach().cpu().numpy())
 
-    avg_loss = (total_loss / max(total_samples, 1)) if loss_fn is not None else None
+    avg_loss = float(total_loss_t.item()) / max(total_samples, 1) if loss_fn is not None else None
     return np.concatenate(logits_chunks, axis=0), np.concatenate(y_chunks, axis=0), avg_loss
 
 
@@ -196,7 +197,7 @@ def train_one_epoch(
     target_device = resolve_device(device)
     amp_enabled = bool(use_amp and target_device.type == "cuda")
     model.train()
-    total_loss = 0.0
+    total_loss_t = torch.zeros((), device=target_device, dtype=torch.float64)
     total_samples = 0
 
     for batch in loader:
@@ -224,10 +225,10 @@ def train_one_epoch(
             optimizer.step()
 
         batch_size = int(y_eval.size(0))
-        total_loss += float(loss.item()) * batch_size
+        total_loss_t += loss.detach().double() * batch_size
         total_samples += batch_size
 
-    return total_loss / max(total_samples, 1)
+    return float(total_loss_t.item()) / max(total_samples, 1)
 
 
 def predict_logits(

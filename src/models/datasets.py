@@ -467,41 +467,42 @@ class WaveSeqBatchLoader:
                     w_norm_sub - ref_wave.unsqueeze(1), -10.0, 10.0
                 )
 
-                if self._morph_idx is not None:
-                    assert self._m_mean is not None and self._m_scale is not None
-                    xt_m_std = xt[shift_idx][:, :, self._morph_idx]
-                    xt_m_raw = xt_m_std * self._m_scale + self._m_mean
-                    ref_m = xt_m_raw[arange_k, r_pos, :]
-                    new_m_raw = torch.clamp(xt_m_raw - ref_m.unsqueeze(1), -10.0, 10.0)
-                    new_m_std = (new_m_raw - self._m_mean) / self._m_scale
+                if self._morph_idx is not None or self._tmpl_idx is not None:
                     xt_sub = xt[shift_idx]
-                    xt_sub[:, :, self._morph_idx] = new_m_std
-                    xt[shift_idx] = xt_sub
-
-                if self._tmpl_idx is not None:
-                    assert self._t_mean is not None and self._t_scale is not None
-                    new_t_raw = compute_template_features_torch(w_norm_sub, ref_wave)
-                    new_t_std = (new_t_raw - self._t_mean) / self._t_scale
-                    xt_sub = xt[shift_idx]
-                    xt_sub[:, :, self._tmpl_idx] = new_t_std
+                    if self._morph_idx is not None:
+                        assert self._m_mean is not None and self._m_scale is not None
+                        xt_m_std = xt_sub[:, :, self._morph_idx]
+                        xt_m_raw = xt_m_std * self._m_scale + self._m_mean
+                        ref_m = xt_m_raw[arange_k, r_pos, :]
+                        new_m_raw = torch.clamp(xt_m_raw - ref_m.unsqueeze(1), -10.0, 10.0)
+                        xt_sub[:, :, self._morph_idx] = (new_m_raw - self._m_mean) / self._m_scale
+                    if self._tmpl_idx is not None:
+                        assert self._t_mean is not None and self._t_scale is not None
+                        new_t_raw = compute_template_features_torch(w_norm_sub, ref_wave)
+                        xt_sub[:, :, self._tmpl_idx] = (new_t_raw - self._t_mean) / self._t_scale
                     xt[shift_idx] = xt_sub
 
     def __len__(self) -> int:
         n = len(self.y_center)
         eff_stride = min(self.stride, max(n, 1))
-        n_selected = (n + eff_stride - 1) // eff_stride
+        if self.shuffle and eff_stride > 1:
+            n_selected = n // eff_stride
+        else:
+            n_selected = (n + eff_stride - 1) // eff_stride
         return (n_selected + self.batch_size - 1) // self.batch_size
 
     def __iter__(self):
         n = len(self.y_center)
         eff_stride = min(self.stride, max(n, 1))
         if eff_stride > 1:
-            offset = (
-                int(torch.randint(0, eff_stride, (1,), generator=self._generator).item())
-                if self.shuffle
-                else 0
-            )
-            base_idx = torch.arange(offset, n, eff_stride, dtype=torch.long)
+            if self.shuffle:
+                offset = int(torch.randint(0, eff_stride, (1,), generator=self._generator).item())
+                n_selected = n // eff_stride
+                base_idx = torch.arange(
+                    offset, offset + n_selected * eff_stride, eff_stride, dtype=torch.long
+                )
+            else:
+                base_idx = torch.arange(0, n, eff_stride, dtype=torch.long)
         else:
             base_idx = torch.arange(n, dtype=torch.long)
 
