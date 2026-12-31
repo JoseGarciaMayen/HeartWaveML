@@ -168,18 +168,57 @@ scores reflected directly in its much higher DS2 `F1-S` and `F1-macro`.
 All five legacy baselines remain registered in `src/evaluate.py` and
 `src/saved_models/metrics/metrics.json` for direct comparison.
 
-## 12. Next steps: compression and edge deployment
+## 12. Model compression and ONNX Runtime serving
 
 With the inter-patient `f1_macro >= 0.80` goal reached (`0.844` on DS2), the
-next phase focuses on making the pipeline small and fast enough for real-time
-edge use:
+focus shifted to making preprocessing and inference small and fast enough for
+lightweight API serving and future microcontroller deployment:
 
-- **Compress without losing performance**: benchmark end-to-end latency
-  (preprocessing vs 5-fold inference), distill the 5-fold ensemble into a
-  single compact student model, and export to quantized ONNX (INT8) while
-  tracking a Pareto frontier of DS2 `f1_macro` vs latency and size.
-- **Physical device prototype (ESP32 + AD8232)**: connect an AD8232 ECG
-  sensor to a battery-powered ESP32 sampling at 360 Hz, validate live beat
-  classification first by streaming to the compressed pipeline and then by
-  deploying a compact INT8 student directly on-device (e.g. ESP32-S3 with
-  TFLite Micro / ESP-DL) as a non-clinical technical prototype.
+- **Vectorized preprocessing**: `src/data/features.py` replaced per-beat
+  `find_peaks` and SciPy skewness/kurtosis calls with vectorized NumPy paths
+  (verified against all `51,002` DS1 beats with `0` peak mismatches), and
+  `src/preprocessing.py` added `preprocess_wave_arrays` to avoid dict/DataFrame
+  overhead (`100.5 ms -> ~49 ms` on a `1,862`-beat record).
+- **Fold-aligned knowledge distillation**: `src/training/distill_wave_seq.py`
+  trained compact single-model students on DS1 using class-weighted CE + KL
+  distillation from the matching fold teacher (strictly aligned scalers and
+  splits), then trained 100%-DS1 students against the 5-fold teacher ensemble.
+  A DS1 ablation on `trf_small` showed KD (`alpha=0.5`) improved OOF F1-macro by
+  `+0.0165` (`0.7543` vs `0.7378`).
+- **ONNX export, INT8 quantization, and strided tiling**:
+  `src/training/export_onnx.py` exported self-contained ONNX graphs with the
+  `StandardScaler` embedded (`max_abs_diff < 3e-6` vs PyTorch), evaluated
+  dynamic INT8 (`MatMul`/`Gemm`) and static QDQ INT8 (`Conv`/`MatMul`/`Gemm`),
+  and replaced stride-1 sliding windows with non-overlapping strided tiling
+  (`stride=15`). A pure NumPy + `onnxruntime` runner (`src/onnx_runner.py`)
+  removed PyTorch from the serving import path.
+- **Rejected candidates**: `tcn_small` (depthwise-separable TCN, `37.7k`
+  params) dropped to DS1 OOF `0.684` and `stress_s_ref` `0.594`. An RR-only
+  student (`trf_tiny_rr`, dropping the 51 morph/template features) passed DS1
+  but degraded severely on DS2 class `S` (`F1-S = 0.515`, `AP-S = 0.560`),
+  confirming those 51 features are essential for inter-patient `S` recall.
+- **Selected artifacts (DS1-driven)**:
+  - **`trf_med` ONNX `int8_dyn` (`s=15`, API default)**: `98,419` params,
+    `238.9 KB` (`21.7x` smaller), DS1 OOF `0.780`, `stress_s_ref` `0.775` (vs
+    teacher `0.749`), `maj_S` `V_FP` `66` (vs `133`). Locked DS2 `f1_macro`
+    `0.848` (`N=0.977`, `S=0.727`, `V=0.840`), `132.9 ms` 1-thread CPU
+    (`25.7x` faster).
+  - **`trf_tiny` ONNX `int8_dyn` (`s=15`, Edge / ESP32-S3)**: `14,663` params,
+    `75.7 KB` (`~15 KB` raw INT8 weights), DS1 OOF `0.753`, `stress_s_ref`
+    `0.715`, `maj_S` `V_FP` `196`. Locked DS2 `f1_macro` `0.858` (`N=0.977`,
+    `S=0.764`, `V=0.831`), `81.7 ms` 1-thread CPU (`41.7x` faster).
+
+Both ONNX INT8 models are tracked in DVC alongside the original 5-fold PyTorch
+teacher. The API and Docker image now serve `trf_med` using `onnxruntime`
+without PyTorch (`requirements_api.txt`), while `HEARTWAVEML_MODEL_PATH` or
+`config.yaml` (`serving.model_path`) still supports switching back to the
+5-fold PyTorch ensemble.
+
+## 13. Next step: physical hardware prototype (ESP32-S3 + AD8232)
+
+With model compression and PyTorch-free ONNX serving complete, the next phase
+targets real-time ECG acquisition on hardware: connecting an AD8232 front-end
+to a battery-powered ESP32-S3 sampling at 360 Hz, validating live classification
+first via wireless streaming to the compressed pipeline and then porting
+`trf_tiny` to TFLite Micro / ESP-DL (`int8` static) plus C++ feature
+extraction on-device as a non-clinical technical prototype.

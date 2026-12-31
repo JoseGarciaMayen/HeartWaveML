@@ -111,6 +111,51 @@ def extract_features_from_beat(beat_signal, fs=360):
     return features
 
 
+def _count_peaks_batch(wv: np.ndarray, heights: np.ndarray, distance: int) -> np.ndarray:
+    """Vectorized peak counting matching scipy.signal.find_peaks(height=..., distance=...)."""
+    n_rows, length = wv.shape
+    if n_rows == 0 or length < 3:
+        return np.zeros(n_rows, dtype=np.float64)
+
+    mid = wv[:, 1:-1]
+    left = wv[:, :-2]
+    right = wv[:, 2:]
+    above_h = mid >= heights[:, None]
+    strict = (mid > left) & (mid > right) & above_h
+    has_flat = np.any((mid > left) & (mid == right) & above_h, axis=1)
+
+    counts = strict.sum(axis=1).astype(np.float64)
+    if np.any(has_flat):
+        for i in np.flatnonzero(has_flat):
+            counts[i] = float(len(find_peaks(wv[i], height=heights[i], distance=distance)[0]))
+
+    if distance > 1:
+        need_dist = (~has_flat) & (counts >= 2)
+        for i in np.flatnonzero(need_dist):
+            pos = np.flatnonzero(strict[i]) + 1
+            if np.all(np.diff(pos) >= distance):
+                continue
+            order = np.argsort(wv[i, pos], kind="mergesort")
+            keep = np.ones(len(pos), dtype=bool)
+            for k in range(len(order) - 1, -1, -1):
+                idx = order[k]
+                if not keep[idx]:
+                    continue
+                p_cur = pos[idx]
+                for j in range(idx - 1, -1, -1):
+                    if p_cur - pos[j] < distance:
+                        keep[j] = False
+                    else:
+                        break
+                for j in range(idx + 1, len(pos)):
+                    if pos[j] - p_cur < distance:
+                        keep[j] = False
+                    else:
+                        break
+            counts[i] = float(np.count_nonzero(keep))
+    return counts
+
+
 def extract_features_from_beats(waveforms: np.ndarray, fs: int = 360) -> np.ndarray:
     """Vectorized extraction of the 36 morphological features for (N, L) waveforms."""
     w = np.asarray(waveforms, dtype=np.float64)
@@ -149,25 +194,20 @@ def extract_features_from_beats(waveforms: np.ndarray, fs: int = 360) -> np.ndar
 
     skew_vals = np.zeros(n_valid, dtype=np.float64)
     kurt_vals = np.zeros(n_valid, dtype=np.float64)
-    non_const = ptp > 0.0
+    non_const = (ptp > 0.0) & (var > 1e-28)
     if np.any(non_const):
-        with np.errstate(invalid="ignore", divide="ignore"):
-            skew_vals[non_const] = np.nan_to_num(
-                skew(wv[non_const], axis=1), nan=0.0, posinf=0.0, neginf=0.0
-            )
-            kurt_vals[non_const] = np.nan_to_num(
-                kurtosis(wv[non_const], axis=1), nan=0.0, posinf=0.0, neginf=0.0
-            )
+        d = wv[non_const] - mean[non_const, None]
+        d2 = d * d
+        m2 = var[non_const]
+        m3 = np.mean(d2 * d, axis=1)
+        m4 = np.mean(d2 * d2, axis=1)
+        skew_vals[non_const] = np.nan_to_num(
+            m3 / (m2 * np.sqrt(m2)), nan=0.0, posinf=0.0, neginf=0.0
+        )
+        kurt_vals[non_const] = np.nan_to_num(m4 / (m2 * m2) - 3.0, nan=0.0, posinf=0.0, neginf=0.0)
 
     peak_distance = int(0.05 * fs)
-    num_peaks = np.fromiter(
-        (
-            len(find_peaks(wv[i], height=max_val[i] * 0.1, distance=peak_distance)[0])
-            for i in range(n_valid)
-        ),
-        dtype=np.float64,
-        count=n_valid,
-    )
+    num_peaks = _count_peaks_batch(wv, max_val * 0.1, peak_distance)
 
     out[valid, 0] = mean
     out[valid, 1] = std
@@ -220,6 +260,69 @@ _RR_COLS = [
 ]
 
 
+def compute_rr_features_record(centers: np.ndarray, fs: float = 360.0) -> np.ndarray:
+    """Compute 10 HRV-based RR features for a single ordered record using pure NumPy."""
+    c_arr = np.asarray(centers, dtype=np.float64)
+    n = len(c_arr)
+    out = np.zeros((n, len(_RR_COLS)), dtype=np.float64)
+    if n == 0:
+        return out
+
+    pre = np.empty(n, dtype=np.float64)
+    post = np.empty(n, dtype=np.float64)
+    if n > 1:
+        intervals = (c_arr[1:] - c_arr[:-1]) / float(fs)
+        pre[1:] = intervals
+        post[:-1] = intervals
+        pre[0] = pre[1]
+        post[-1] = post[-2]
+    else:
+        pre[0] = 0.0
+        post[0] = 0.0
+
+    ratio = pre / (post + 1e-6)
+    cs = np.cumsum(pre)
+    global_mean = cs / np.arange(1, n + 1, dtype=np.float64)
+
+    local_mean = np.empty(n, dtype=np.float64)
+    k = min(n, 10)
+    local_mean[:k] = cs[:k] / np.arange(1, k + 1, dtype=np.float64)
+    if n > 10:
+        local_mean[10:] = (cs[10:] - cs[:-10]) / 10.0
+
+    local_std = np.zeros(n, dtype=np.float64)
+    for i in range(1, min(n, 9)):
+        local_std[i] = float(np.std(pre[: i + 1], ddof=1))
+    if n >= 10:
+        win10 = np.lib.stride_tricks.sliding_window_view(pre, 10)
+        local_std[9:] = np.std(win10, axis=1, ddof=1)
+
+    rmssd = np.zeros(n, dtype=np.float64)
+    if n > 1:
+        diff_sq = np.diff(pre) ** 2
+        ds_cs = np.cumsum(diff_sq)
+        rmssd_var = np.zeros(n, dtype=np.float64)
+        for i in range(1, min(n, 5)):
+            rmssd_var[i] = ds_cs[i - 1] / float(i)
+        if n >= 6:
+            rmssd_var[5] = ds_cs[4] / 5.0
+        if n >= 7:
+            rmssd_var[6:] = (ds_cs[5:] - ds_cs[:-5]) / 5.0
+        rmssd = np.sqrt(np.maximum(rmssd_var, 0.0))
+
+    out[:, 0] = pre
+    out[:, 1] = post
+    out[:, 2] = ratio
+    out[:, 3] = local_mean
+    out[:, 4] = global_mean
+    out[:, 5] = pre / (local_mean + 1e-6)
+    out[:, 6] = post / (local_mean + 1e-6)
+    out[:, 7] = pre / (global_mean + 1e-6)
+    out[:, 8] = local_std
+    out[:, 9] = rmssd
+    return out
+
+
 def _compute_rr_features(df):
     """
     Computes 10 HRV-based RR interval features from beat_center positions
@@ -229,40 +332,7 @@ def _compute_rr_features(df):
     centers_all = df["beat_center"].to_numpy()
 
     for pos in df.groupby("record", sort=False).indices.values():
-        centers = centers_all[pos]
-        n = len(centers)
-
-        pre = np.empty(n, dtype=np.float64)
-        post = np.empty(n, dtype=np.float64)
-        if n > 1:
-            intervals = (centers[1:] - centers[:-1]) / 360.0
-            pre[1:] = intervals
-            post[:-1] = intervals
-            pre[0] = pre[1]
-            post[-1] = post[-2]
-        else:
-            pre[0] = 0.0
-            post[0] = 0.0
-
-        ratio = pre / (post + 1e-6)
-
-        s = pd.Series(pre)
-        local_mean = s.rolling(window=10, min_periods=1).mean().to_numpy()
-        global_mean = s.expanding(min_periods=1).mean().to_numpy()
-        local_std = s.rolling(window=10, min_periods=2).std().fillna(0.0).to_numpy()
-        rmssd_var = s.diff().pow(2).rolling(window=5, min_periods=1).mean().to_numpy()
-        rmssd = np.nan_to_num(np.sqrt(rmssd_var), nan=0.0)
-
-        out[pos, 0] = pre
-        out[pos, 1] = post
-        out[pos, 2] = ratio
-        out[pos, 3] = local_mean
-        out[pos, 4] = global_mean
-        out[pos, 5] = pre / (local_mean + 1e-6)
-        out[pos, 6] = post / (local_mean + 1e-6)
-        out[pos, 7] = pre / (global_mean + 1e-6)
-        out[pos, 8] = local_std
-        out[pos, 9] = rmssd
+        out[pos] = compute_rr_features_record(centers_all[pos])
 
     return pd.DataFrame(out, index=df.index, columns=_RR_COLS)
 

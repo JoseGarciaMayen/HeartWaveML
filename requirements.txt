@@ -18,3 +18,6 @@ xgboost==3.0.4
 dvc-s3==3.3.0
 pathspec==0.12.1  # pinned for dvc 3.62 compatibility
 torch==2.14.1
+onnx==1.23.2
+onnxruntime==1.23.2
+onnxscript==0.7.2

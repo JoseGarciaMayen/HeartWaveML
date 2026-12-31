@@ -32,5 +32,5 @@ requirements.txt
 requirements-dev.txt
 requirements-kaggle.txt
 src/saved_models/*
-!src/saved_models/wave_seq_transformer/
-!src/saved_models/wave_seq_transformer/**
+!src/saved_models/wave_seq_trf_med_onnx/
+!src/saved_models/wave_seq_trf_med_onnx/**

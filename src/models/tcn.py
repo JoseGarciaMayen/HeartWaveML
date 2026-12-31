@@ -12,11 +12,22 @@ class TCNBlock(nn.Module):
         kernel_size: int = 3,
         dilation: int = 1,
         dropout: float = 0.2,
+        depthwise: bool = False,
     ) -> None:
         super().__init__()
         pad: int | str = (kernel_size - 1) * dilation // 2 if kernel_size % 2 == 1 else "same"
-        self.conv1 = nn.Conv1d(c_in, c_out, kernel_size, padding=pad, dilation=dilation)
-        self.conv2 = nn.Conv1d(c_out, c_out, kernel_size, padding=pad, dilation=dilation)
+        if depthwise:
+            self.conv1: nn.Module = nn.Sequential(
+                nn.Conv1d(c_in, c_in, kernel_size, padding=pad, dilation=dilation, groups=c_in),
+                nn.Conv1d(c_in, c_out, kernel_size=1),
+            )
+            self.conv2: nn.Module = nn.Sequential(
+                nn.Conv1d(c_out, c_out, kernel_size, padding=pad, dilation=dilation, groups=c_out),
+                nn.Conv1d(c_out, c_out, kernel_size=1),
+            )
+        else:
+            self.conv1 = nn.Conv1d(c_in, c_out, kernel_size, padding=pad, dilation=dilation)
+            self.conv2 = nn.Conv1d(c_out, c_out, kernel_size, padding=pad, dilation=dilation)
         self.act = nn.ReLU()
         self.drop = nn.Dropout(dropout)
         self.proj = nn.Conv1d(c_in, c_out, kernel_size=1) if c_in != c_out else nn.Identity()

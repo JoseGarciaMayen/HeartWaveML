@@ -21,11 +21,18 @@ BEAT_LENGTH = 187
 MAX_BEATS = 5000
 
 try:
-    from src.predict import model_artifacts_available, predict_record, warmup_model
+    from src.predict import describe_model, model_artifacts_available, predict_record, warmup_model
 
     PREDICT_AVAILABLE = True
 except ImportError as e:
     PREDICT_AVAILABLE = False
+
+    def describe_model(*_args, **_kwargs) -> dict:
+        return {
+            "model_type": "WaveSeq-Transformer-Med (distilled ONNX INT8)",
+            "runtime": "onnxruntime",
+            "window": WAVE_WINDOW,
+        }
 
     def model_artifacts_available(*_args, **_kwargs) -> bool:
         return False
@@ -184,12 +191,18 @@ def api_info():
     """Provides general information about the API"""
     endpoints = ["/", "/predict", "/health", "/metrics", "/docs", "/redoc"]
 
+    desc = describe_model()
+    model_window = int(desc.get("window", WAVE_WINDOW))
     model_info = {
-        "model_type": "WaveSeq-Transformer (5-fold ensemble)",
-        "input_shape": f"(n_beats, {WAVE_WINDOW}, 2x187 wave + 61 patient-relative tabular)",
+        "model_type": desc["model_type"],
+        "runtime": desc["runtime"],
+        "input_shape": f"(n_beats, {model_window}, 2x187 wave + 61 patient-relative tabular)",
         "output": "Classification of every beat in the recording",
         "available": _predict_ready(),
     }
+    for key in ("quantization", "n_params", "stride"):
+        if desc.get(key) is not None:
+            model_info[key] = desc[key]
 
     return InfoResponse(
         api_name="HeartWaveML API",
