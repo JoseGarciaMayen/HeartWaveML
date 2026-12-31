@@ -20,23 +20,23 @@ def generateData(data=None, record_numbers=None, window_size=187):
         print("Interim dataset already exists. Skipping generation.")
     else:
         rows = []
+        class_mapping = get_class_mapping()
 
         for record_number in record_numbers:
             record = wfdb.rdrecord(f"data/raw/mit-bih-arrhythmia-database-1.0.0/{record_number}")
             ann = wfdb.rdann(f"data/raw/mit-bih-arrhythmia-database-1.0.0/{record_number}", "atr")
-            class_mapping = get_class_mapping()
+            signal = record.p_signal[:, 0]
+            sig_len = len(signal)
+            w2 = window_size // 2
+            extra = window_size % 2
 
-            n_ann = len(ann.sample)
-            for i in range(n_ann):
-                symbol = ann.symbol[i]
+            for center, symbol in zip(ann.sample, ann.symbol, strict=True):
                 if symbol in class_mapping:
-                    center = ann.sample[i]
-                    w2 = window_size // 2
-                    start = max(0, center - (w2))
-                    end = min(len(record.p_signal[:, 0]), center + (w2) + (window_size % 2))
+                    start = max(0, center - w2)
+                    end = min(sig_len, center + w2 + extra)
 
                     if end - start == window_size:
-                        beat_samples = record.p_signal[start:end, 0].tolist()
+                        beat_samples = signal[start:end].tolist()
                         beat_samples.append(class_mapping[symbol])
                         beat_samples.append(record_number)
                         beat_samples.append(int(center))
@@ -50,6 +50,7 @@ def generateData(data=None, record_numbers=None, window_size=187):
 
         df = pd.DataFrame(rows, columns=column_names)
 
+        os.makedirs("data/interim", exist_ok=True)
         df.to_csv("data/interim/mitbih_combined_records.csv", index=False)
 
     if data in (None, "deterministic", "all"):
