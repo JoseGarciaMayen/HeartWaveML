@@ -24,7 +24,7 @@ def get_record_numbers():
             if match:
                 record_numbers.append(match.group(1))
 
-    return record_numbers
+    return sorted(record_numbers)
 
 
 def get_class_mapping():

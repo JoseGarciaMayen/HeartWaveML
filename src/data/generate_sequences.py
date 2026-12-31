@@ -14,6 +14,8 @@ OUT_DIR = "data/processed/seq"
 
 
 def generate_sequences(window: int = WINDOW, out_dir: str = OUT_DIR) -> None:
+    if window < 1 or window % 2 == 0:
+        raise ValueError(f"window must be a positive odd integer, got {window}.")
     K = window // 2
     scaler_path = f"src/saved_models/scaler_{os.path.basename(out_dir.rstrip('/'))}.joblib"
 
@@ -28,11 +30,16 @@ def generate_sequences(window: int = WINDOW, out_dir: str = OUT_DIR) -> None:
     cv_mask = record.isin(CV_RECORDS).values
     test_mask = record.isin(DS2_RECORDS).values
 
+    if not train_mask.any():
+        raise ValueError("Training split is empty; cannot fit sequence StandardScaler.")
+
     X_all = df[feature_cols].values.astype(np.float32)
     scaler = StandardScaler()
     X_all[train_mask] = scaler.fit_transform(X_all[train_mask])
-    X_all[cv_mask] = scaler.transform(X_all[cv_mask])
-    X_all[test_mask] = scaler.transform(X_all[test_mask])
+    if cv_mask.any():
+        X_all[cv_mask] = scaler.transform(X_all[cv_mask])
+    if test_mask.any():
+        X_all[test_mask] = scaler.transform(X_all[test_mask])
 
     os.makedirs("src/saved_models", exist_ok=True)
     joblib.dump(scaler, scaler_path)

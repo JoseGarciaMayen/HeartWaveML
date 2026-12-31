@@ -44,7 +44,6 @@ RR_RATIO_COLS: tuple[str, ...] = (
     "rr_post_norm_local",
     "rr_pre_norm_global",
 )
-RR_VAR_COLS: tuple[str, ...] = ("rr_local_std", "rr_rmssd")
 
 TEMPLATE_FEATURE_NAMES: tuple[str, ...] = (
     "tmpl_corr_full",
@@ -304,14 +303,14 @@ def build_patient_feature_matrix(
     x_morph_out = np.empty((len(x_arr), len(morph_indices)), dtype=np.float32)
     x_tmpl_out = np.empty((len(x_arr), len(TEMPLATE_FEATURE_NAMES)), dtype=np.float32)
     x_rr_out = np.empty((len(x_arr), len(rr_cols_present)), dtype=np.float32)
-    rr_q80_cols: list[str] = []
+    rr_q80_cols = [f"{c}_q80" for c in rr_cols_present]
     for rec in pd.unique(rec_arr):
         pos = np.flatnonzero(rec_arr == rec)
         x_rec = x_arr[pos]
         w_rec = w_arr[pos]
         x_morph_out[pos] = compute_record_relative_features(x_rec[:, morph_indices])
         x_tmpl_out[pos] = compute_record_template_features(w_rec)
-        x_rr_out[pos], rr_q80_cols = compute_record_q80_rr_features(
+        x_rr_out[pos], _ = compute_record_q80_rr_features(
             x_rec, base_cols, soft_log=use_clean, self_center_bg=use_clean
         )
     out_cols = [f"{c}_rel" for c in morph_cols] + list(TEMPLATE_FEATURE_NAMES) + rr_q80_cols

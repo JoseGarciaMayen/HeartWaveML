@@ -61,6 +61,25 @@ def test_mount_processed_dataset_maps_root_feature_csvs_to_feat(tmp_path, monkey
     assert (result / "feat").is_symlink()
     assert (result / "feat" / "mitbih_train_features.csv").is_file()
 
+    # Remounting over symlink-only processed_root is idempotent
+    second = runtime.mount_processed_dataset("owner/dataset", project_root=tmp_path)
+    assert (second / "feat").is_symlink()
+
+
+def test_mount_processed_dataset_maps_both_feat_and_base(tmp_path, monkeypatch):
+    dataset_root = tmp_path / "dataset"
+    dataset_root.mkdir()
+    (dataset_root / "mitbih_train_features.csv").write_text("class\n0\n")
+    (dataset_root / "mitbih_train.csv").write_text("class\n0\n")
+    monkeypatch.setitem(
+        sys.modules,
+        "kagglehub",
+        types.SimpleNamespace(dataset_download=lambda handle: str(dataset_root)),
+    )
+    result = runtime.mount_processed_dataset("owner/dataset", project_root=tmp_path)
+    assert (result / "feat").is_symlink()
+    assert (result / "base").is_symlink()
+
 
 def test_configure_runtime_requires_clearml(monkeypatch):
     monkeypatch.delenv("CLEARML_API_HOST", raising=False)

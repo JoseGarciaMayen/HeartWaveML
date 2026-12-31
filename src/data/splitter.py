@@ -1,5 +1,7 @@
 import os
+from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
@@ -97,10 +99,22 @@ def split_data(path="data/interim/mitbih_combined_records.csv"):
     X_cv_filtered = _filter_samples(X_cv)
     X_test_filtered = _filter_samples(X_test)
 
+    if len(X_train_filtered) == 0:
+        raise ValueError("Training split is empty; cannot fit StandardScaler.")
+
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train_filtered)
-    X_cv_scaled = scaler.transform(X_cv_filtered)
-    X_test_scaled = scaler.transform(X_test_filtered)
+    empty_shape = (0, X.shape[1])
+    X_cv_scaled = (
+        scaler.transform(X_cv_filtered)
+        if len(X_cv_filtered) > 0
+        else np.empty(empty_shape, dtype=X_train_scaled.dtype)
+    )
+    X_test_scaled = (
+        scaler.transform(X_test_filtered)
+        if len(X_test_filtered) > 0
+        else np.empty(empty_shape, dtype=X_train_scaled.dtype)
+    )
 
     train_df_processed = pd.DataFrame(X_train_scaled, columns=X.columns)
     cv_df_processed = pd.DataFrame(X_cv_scaled, columns=X.columns)
@@ -110,7 +124,8 @@ def split_data(path="data/interim/mitbih_combined_records.csv"):
     cv_df_processed["class"] = y_cv.reset_index(drop=True)
     test_df_processed["class"] = y_test.reset_index(drop=True)
 
-    if path == "data/interim/mitbih_combined_records.csv":
+    fname = Path(path).name
+    if fname == "mitbih_combined_records.csv":
         os.makedirs("data/processed/base", exist_ok=True)
         train_df_processed.to_csv("data/processed/base/mitbih_train.csv", index=False)
         cv_df_processed.to_csv("data/processed/base/mitbih_cv.csv", index=False)
@@ -121,7 +136,7 @@ def split_data(path="data/interim/mitbih_combined_records.csv"):
         print(" - data/processed/base/mitbih_cv.csv")
         print(" - data/processed/base/mitbih_test.csv")
 
-    elif path == "data/interim/mitbih_features.csv":
+    elif fname == "mitbih_features.csv":
         os.makedirs("data/processed/feat", exist_ok=True)
         train_df_processed.to_csv("data/processed/feat/mitbih_train_features.csv", index=False)
         cv_df_processed.to_csv("data/processed/feat/mitbih_cv_features.csv", index=False)
@@ -131,3 +146,8 @@ def split_data(path="data/interim/mitbih_combined_records.csv"):
         print(" - data/processed/feat/mitbih_train_features.csv")
         print(" - data/processed/feat/mitbih_cv_features.csv")
         print(" - data/processed/feat/mitbih_test_features.csv")
+    else:
+        raise ValueError(
+            f"Unsupported dataset filename '{fname}' for split_data. "
+            "Expected 'mitbih_combined_records.csv' or 'mitbih_features.csv'."
+        )

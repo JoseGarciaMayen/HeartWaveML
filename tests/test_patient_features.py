@@ -381,3 +381,16 @@ def test_compute_record_q80_rr_features_clean_and_mode():
         x_mod, w_mod, records, full_cols, feature_mode="patient_rel_q80_clean"
     )
     assert np.array_equal(x_m[records == "101"], x_m_mod[records == "101"])
+
+
+def test_build_patient_feature_matrix_empty_q80_clean():
+    morph_cols = ["m0", "m1"]
+    full_cols = morph_cols + list(RR_BASE_COLS)
+    x_empty = np.empty((0, len(full_cols)), dtype=np.float32)
+    w_empty = np.empty((0, 32), dtype=np.float32)
+    r_empty = np.empty((0,), dtype=str)
+    x_out, cols_out = build_patient_feature_matrix(
+        x_empty, w_empty, r_empty, full_cols, feature_mode="patient_rel_q80_clean"
+    )
+    assert x_out.shape == (0, len(cols_out))
+    assert len(cols_out) == len(morph_cols) + len(TEMPLATE_FEATURE_NAMES) + len(RR_BASE_COLS)

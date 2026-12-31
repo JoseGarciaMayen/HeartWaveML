@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from src.utils import apply_filter, get_class_mapping, get_filter_coeffs
+from src.utils import apply_filter, get_class_mapping, get_filter_coeffs, get_record_numbers
 
 
 def test_get_filter_coeffs_shape_and_normalisation():
@@ -41,3 +41,10 @@ def test_apply_filter_2d_matches_1d_rows():
 
     assert filtered_2d.shape == batch.shape
     assert np.allclose(filtered_2d, filtered_1d, atol=1e-12)
+
+
+def test_get_record_numbers_sorted(monkeypatch):
+    import src.utils as utils_mod
+
+    monkeypatch.setattr(utils_mod.os, "listdir", lambda _p: ["209.atr", "100.atr", "101.hea"])
+    assert get_record_numbers() == ["100", "209"]

@@ -50,10 +50,11 @@ def _load_split_dataset(
 
     if feature_mode == "base":
         df = pd.read_csv(interim_path or DEFAULT_INTERIM_PATH)
-        df = df[df["class"] != 4].reset_index(drop=True)
+        rec_s = df["record"].astype(str)
+        mask = (df["class"] != 4) & rec_s.isin(allowed_records)
+        df = df.loc[mask].reset_index(drop=True)
         df["class"] = df["class"].replace({3: 2})
         df["record"] = df["record"].astype(str)
-        df = df[df["record"].isin(allowed_records)].reset_index(drop=True)
 
         excluded = {"class", "record", "beat_center"}
         feature_cols = [c for c in df.columns if c not in excluded and not c.startswith("sample_")]
@@ -63,10 +64,11 @@ def _load_split_dataset(
         return X_raw, y, records, feature_cols
 
     df = pd.read_csv(interim_path or DEFAULT_FULL_INTERIM_PATH)
-    df = df[df["class"] != 4].reset_index(drop=True)
+    rec_s = df["record"].astype(str)
+    mask = (df["class"] != 4) & rec_s.isin(allowed_records)
+    df = df.loc[mask].reset_index(drop=True)
     df["class"] = df["class"].replace({3: 2})
     df["record"] = df["record"].astype(str)
-    df = df[df["record"].isin(allowed_records)].reset_index(drop=True)
 
     sample_cols = sorted(
         [c for c in df.columns if c.startswith("sample_")],
@@ -121,6 +123,14 @@ def build_record_windows(
     """Build edge-clamped context windows within each patient record."""
     if window < 1 or window % 2 == 0:
         raise ValueError(f"window must be a positive odd integer, got {window}.")
+
+    if len(X) == 0:
+        return (
+            np.empty((0, window, X.shape[1]), dtype=np.float32),
+            np.empty((0,), dtype=np.int64),
+            np.empty((0, window), dtype=np.int64),
+            np.empty((0,), dtype=records.dtype),
+        )
 
     half = window // 2
     offsets = np.arange(-half, half + 1)[None, :]
@@ -303,10 +313,11 @@ def _load_split_wave_dataset(
         raise ValueError("DS1_RECORDS and DS2_RECORDS must be disjoint.")
 
     df = pd.read_csv(interim_path or DEFAULT_FULL_INTERIM_PATH)
-    df = df[df["class"] != 4].reset_index(drop=True)
+    rec_s = df["record"].astype(str)
+    mask = (df["class"] != 4) & rec_s.isin(allowed_records)
+    df = df.loc[mask].reset_index(drop=True)
     df["class"] = df["class"].replace({3: 2})
     df["record"] = df["record"].astype(str)
-    df = df[df["record"].isin(allowed_records)].reset_index(drop=True)
 
     sample_cols = sorted(
         [c for c in df.columns if c.startswith("sample_")],

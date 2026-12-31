@@ -202,3 +202,18 @@ def test_load_ds2_dataset_and_wave_exclude_ds1_and_class4(tmp_path):
     assert np.array_equal(y_w, y_base)
     assert np.array_equal(recs_w, recs_base)
     assert np.isfinite(X_w).all() and np.isfinite(X_tab).all()
+
+
+def test_build_record_windows_empty():
+    from src.data.cv import build_record_windows
+
+    x_w, y_c, y_s, recs = build_record_windows(
+        np.empty((0, 4), dtype=np.float32),
+        np.empty((0,), dtype=np.int64),
+        np.empty((0,), dtype=str),
+        window=5,
+    )
+    assert x_w.shape == (0, 5, 4)
+    assert y_c.shape == (0,)
+    assert y_s.shape == (0, 5)
+    assert recs.shape == (0,)

@@ -13,12 +13,11 @@ def generateData(data=None, record_numbers=None, window_size=187):
     First, it generates a interim dataset that contains the features for each heartbeat,
     then it generates the filtered and scaled training, validation and testing datasets.
     """
-    if record_numbers is None:
-        record_numbers = get_record_numbers()
-
     if os.path.exists("data/interim/mitbih_combined_records.csv"):
         print("Interim dataset already exists. Skipping generation.")
     else:
+        if record_numbers is None:
+            record_numbers = get_record_numbers()
         rows = []
         class_mapping = get_class_mapping()
 

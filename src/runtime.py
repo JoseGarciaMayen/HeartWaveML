@@ -16,8 +16,7 @@ def configure_runtime() -> str:
     os.environ["HEARTWAVEML_RUNTIME"] = runtime
 
     if runtime == "kaggle":
-        os.environ.setdefault("HEARTWAVEML_RUNTIME", "kaggle")
-        device = os.getenv("PROJECT_DEVICE", "cuda")
+        device = os.getenv("PROJECT_DEVICE") or "cuda"
         os.environ.setdefault("HEARTWAVEML_ENABLE_GPU", "1" if device == "cuda" else "0")
         os.environ.setdefault("HEARTWAVEML_XGB_DEVICE", device)
         handle = os.getenv(
@@ -61,8 +60,14 @@ def mount_processed_dataset(handle: str, project_root: Path | None = None) -> Pa
     if processed_root.is_symlink():
         processed_root.unlink()
     elif processed_root.exists():
-        if not processed_root.is_dir() or any(processed_root.iterdir()):
+        if not processed_root.is_dir():
             raise RuntimeError(f"Cannot mount dataset over non-empty path: {processed_root}")
+        entries = list(processed_root.iterdir())
+        if entries:
+            if not all(entry.is_symlink() for entry in entries):
+                raise RuntimeError(f"Cannot mount dataset over non-empty path: {processed_root}")
+            for entry in entries:
+                entry.unlink()
         processed_root.rmdir()
 
     if (dataset_root / "feat").is_dir() or (dataset_root / "base").is_dir():
@@ -70,10 +75,12 @@ def mount_processed_dataset(handle: str, project_root: Path | None = None) -> Pa
     else:
         processed_root.mkdir()
         feature_files = tuple(dataset_root.glob("*features.csv"))
-        base_files = tuple(dataset_root.glob("mitbih_*.csv"))
+        base_files = tuple(
+            p for p in dataset_root.glob("mitbih_*.csv") if not p.name.endswith("features.csv")
+        )
         if feature_files:
             (processed_root / "feat").symlink_to(dataset_root, target_is_directory=True)
-        if base_files and not feature_files:
+        if base_files:
             (processed_root / "base").symlink_to(dataset_root, target_is_directory=True)
         if not feature_files and not base_files:
             processed_root.rmdir()

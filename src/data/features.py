@@ -75,8 +75,12 @@ def extract_features_from_beat(beat_signal, fs=360):
     features["var"] = var
     features["median"] = median
     features["mad"] = np.median(np.abs(x - median))
-    features["skewness"] = skew(x)
-    features["kurtosis"] = kurtosis(x)
+    if ptp > 0.0:
+        features["skewness"] = skew(x)
+        features["kurtosis"] = kurtosis(x)
+    else:
+        features["skewness"] = 0.0
+        features["kurtosis"] = 0.0
     features["max_val"] = max_val
     features["min_val"] = min_val
     features["range"] = ptp
@@ -221,14 +225,15 @@ def _compute_rr_features(df):
     Computes 10 HRV-based RR interval features from beat_center positions
     grouped by record.
     """
-    rr = pd.DataFrame(index=df.index, columns=_RR_COLS, dtype=float)
+    out = np.zeros((len(df), len(_RR_COLS)), dtype=np.float64)
+    centers_all = df["beat_center"].to_numpy()
 
-    for _, group in df.groupby("record", sort=False):
-        centers = group["beat_center"].values
+    for pos in df.groupby("record", sort=False).indices.values():
+        centers = centers_all[pos]
         n = len(centers)
 
-        pre = np.empty(n)
-        post = np.empty(n)
+        pre = np.empty(n, dtype=np.float64)
+        post = np.empty(n, dtype=np.float64)
         if n > 1:
             intervals = (centers[1:] - centers[:-1]) / 360.0
             pre[1:] = intervals
@@ -245,29 +250,21 @@ def _compute_rr_features(df):
         local_mean = s.rolling(window=10, min_periods=1).mean().to_numpy()
         global_mean = s.expanding(min_periods=1).mean().to_numpy()
         local_std = s.rolling(window=10, min_periods=2).std().fillna(0.0).to_numpy()
-        rmssd = (
-            s.diff()
-            .pow(2)
-            .rolling(window=5, min_periods=1)
-            .mean()
-            .apply(np.sqrt)
-            .fillna(0.0)
-            .to_numpy()
-        )
+        rmssd_var = s.diff().pow(2).rolling(window=5, min_periods=1).mean().to_numpy()
+        rmssd = np.nan_to_num(np.sqrt(rmssd_var), nan=0.0)
 
-        idx = group.index
-        rr.loc[idx, "rr_pre"] = pre
-        rr.loc[idx, "rr_post"] = post
-        rr.loc[idx, "rr_ratio"] = ratio
-        rr.loc[idx, "rr_local_mean"] = local_mean
-        rr.loc[idx, "rr_global_mean"] = global_mean
-        rr.loc[idx, "rr_pre_norm_local"] = pre / (local_mean + 1e-6)
-        rr.loc[idx, "rr_post_norm_local"] = post / (local_mean + 1e-6)
-        rr.loc[idx, "rr_pre_norm_global"] = pre / (global_mean + 1e-6)
-        rr.loc[idx, "rr_local_std"] = local_std
-        rr.loc[idx, "rr_rmssd"] = rmssd
+        out[pos, 0] = pre
+        out[pos, 1] = post
+        out[pos, 2] = ratio
+        out[pos, 3] = local_mean
+        out[pos, 4] = global_mean
+        out[pos, 5] = pre / (local_mean + 1e-6)
+        out[pos, 6] = post / (local_mean + 1e-6)
+        out[pos, 7] = pre / (global_mean + 1e-6)
+        out[pos, 8] = local_std
+        out[pos, 9] = rmssd
 
-    return rr
+    return pd.DataFrame(out, index=df.index, columns=_RR_COLS)
 
 
 def extract_features_from_dataframe():
