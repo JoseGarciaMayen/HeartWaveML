@@ -447,6 +447,16 @@ def summarize_scenario(
     return out
 
 
+# 50% full 3-class DS1 OOF (51k beats), 30% realistic 3-class s_ref stress (17k beats),
+# 20% synthetic majority-S collapse guardrail (1.3k N/S-only beats, zero V beats).
+DS1_COMBO_WEIGHTS: tuple[float, float, float] = (0.50, 0.30, 0.20)
+
+
+def compute_ds1_combo(norm_f1: float, sref_f1: float, maj_ns: float) -> float:
+    w_norm, w_sref, w_maj = DS1_COMBO_WEIGHTS
+    return float(w_norm * norm_f1 + w_sref * sref_f1 + w_maj * maj_ns)
+
+
 def _parse_kv_specs(items: list[str], label: str) -> dict[str, str]:
     parsed: dict[str, str] = {}
     for item in items:
@@ -467,6 +477,7 @@ def evaluate_stress_ds1(
     model_specs: dict[str, str | Path],
     ensembles: dict[str, list[str]] | None = None,
     *,
+    groups: dict[str, list[str]] | None = None,
     interim_path: str | Path | None = None,
     min_s: int = 10,
     batch_size: int = 256,
@@ -586,6 +597,10 @@ def evaluate_stress_ds1(
             "normal_oof": norm_sum,
             "stress_s_ref": s_ref_sum,
             "stress_majority_s": maj_sum,
+            "DS1_combo": compute_ds1_combo(
+                norm_sum["f1_macro"], s_ref_sum["f1_macro"], maj_sum["f1_NS"]
+            ),
+            "norm_V_FP": int(norm_sum["confusion_matrix"][0][2]),
         }
 
     if ensembles:
@@ -599,12 +614,44 @@ def evaluate_stress_ds1(
             ls_e = np.mean([logits_s_ref[m] for m in members], axis=0).astype(np.float32)
             lm_e = np.mean([logits_maj[m] for m in members], axis=0).astype(np.float32)
             model_meta[ens_name] = {"ensemble_members": list(members)}
+            norm_e = summarize_scenario(y, ln_e, records, majority_s=False)
+            sref_e = summarize_scenario(
+                y[high_s_mask], ls_e, records[high_s_mask], majority_s=False
+            )
+            maj_e = summarize_scenario(y_maj, lm_e, recs_maj, majority_s=True)
             results[ens_name] = {
-                "normal_oof": summarize_scenario(y, ln_e, records, majority_s=False),
-                "stress_s_ref": summarize_scenario(
-                    y[high_s_mask], ls_e, records[high_s_mask], majority_s=False
+                "normal_oof": norm_e,
+                "stress_s_ref": sref_e,
+                "stress_majority_s": maj_e,
+                "DS1_combo": compute_ds1_combo(
+                    norm_e["f1_macro"], sref_e["f1_macro"], maj_e["f1_NS"]
                 ),
-                "stress_majority_s": summarize_scenario(y_maj, lm_e, recs_maj, majority_s=True),
+                "norm_V_FP": int(norm_e["confusion_matrix"][0][2]),
+            }
+
+    group_summaries: dict[str, dict] = {}
+    if groups:
+        for gname, members in groups.items():
+            if not members:
+                raise ValueError(f"Group '{gname}' must list at least one member.")
+            missing = [m for m in members if m not in results]
+            if missing:
+                raise ValueError(f"Group '{gname}' references unknown models: {missing}.")
+            g_rows = [results[m] for m in members]
+            metric_series = {
+                "norm_f1": [float(r["normal_oof"]["f1_macro"]) for r in g_rows],
+                "sref_f1": [float(r["stress_s_ref"]["f1_macro"]) for r in g_rows],
+                "maj_NS": [float(r["stress_majority_s"]["f1_NS"]) for r in g_rows],
+                "DS1_combo": [float(r["DS1_combo"]) for r in g_rows],
+                "norm_V_FP": [float(r["norm_V_FP"]) for r in g_rows],
+                "maj_V_FP": [float(r["stress_majority_s"]["V_FP"]) for r in g_rows],
+            }
+            group_summaries[gname] = {
+                "members": list(members),
+                "metrics": {
+                    k: {"mean": float(np.mean(v)), "std": float(np.std(v, ddof=0))}
+                    for k, v in metric_series.items()
+                },
             }
 
     report = {
@@ -613,6 +660,8 @@ def evaluate_stress_ds1(
         "models": model_meta,
         "results": results,
     }
+    if group_summaries:
+        report["groups"] = group_summaries
     if save_path is not None:
         out_path = Path(save_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -626,7 +675,7 @@ def _print_report(report: dict) -> None:
     )
     header = (
         f"{'name':<16} {'norm_F1':>7} {'norm_N/S/V':>17} {'sref_F1':>7} {'sref_S_R':>8} "
-        f"{'maj_NS':>7} {'maj_S_PR':>11} {'maj_AP_S':>8} {'V_FP':>5} {'dOOF':>8}"
+        f"{'maj_NS':>7} {'maj_S_PR':>11} {'maj_AP_S':>8} {'combo':>7} {'nVFP':>5} {'V_FP':>5} {'dOOF':>8}"
     )
     print(header)
     print("-" * len(header))
@@ -639,11 +688,38 @@ def _print_report(report: dict) -> None:
         d_str = f"{d_oof:+.4f}" if d_oof is not None else "-"
         nsv = f"{n['f1_N']:.3f}/{n['f1_S']:.3f}/{n['f1_V']:.3f}"
         spr = f"{m['S_precision']:.3f}/{m['S_recall']:.3f}"
+        combo = float(
+            scen.get(
+                "DS1_combo",
+                compute_ds1_combo(n["f1_macro"], sr["f1_macro"], m["f1_NS"]),
+            )
+        )
+        nvfp = int(scen.get("norm_V_FP", n["confusion_matrix"][0][2]))
         print(
             f"{name:<16} {n['f1_macro']:>7.4f} {nsv:>17} {sr['f1_macro']:>7.4f} "
             f"{sr['S_recall']:>8.3f} {m['f1_NS']:>7.4f} {spr:>11} {m['AP_S']:>8.3f} "
-            f"{m['V_FP']:>5d} {d_str:>8}"
+            f"{combo:>7.4f} {nvfp:>5d} {m['V_FP']:>5d} {d_str:>8}"
         )
+
+    if report.get("groups"):
+        print("\nMulti-Seed Group Summary (mean +/- std)")
+        ghdr = (
+            f"{'group':<16} {'n':>2} {'norm_F1':>15} {'sref_F1':>15} "
+            f"{'maj_NS':>15} {'combo':>15} {'nVFP':>11} {'maj_VFP':>11}"
+        )
+        print(ghdr)
+        print("-" * len(ghdr))
+        for gname, gdata in report["groups"].items():
+            gm = gdata["metrics"]
+            print(
+                f"{gname:<16} {len(gdata['members']):>2d} "
+                f"{gm['norm_f1']['mean']:.4f}+/-{gm['norm_f1']['std']:.4f} "
+                f"{gm['sref_f1']['mean']:.4f}+/-{gm['sref_f1']['std']:.4f} "
+                f"{gm['maj_NS']['mean']:.4f}+/-{gm['maj_NS']['std']:.4f} "
+                f"{gm['DS1_combo']['mean']:.4f}+/-{gm['DS1_combo']['std']:.4f} "
+                f"{gm['norm_V_FP']['mean']:5.1f}+/-{gm['norm_V_FP']['std']:4.1f} "
+                f"{gm['maj_V_FP']['mean']:5.1f}+/-{gm['maj_V_FP']['std']:4.1f}"
+            )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -652,6 +728,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--model", action="append", default=[], help="name=path_to_fold_dir")
     parser.add_argument("--ensemble", action="append", default=[], help="name=m1,m2,...")
+    parser.add_argument("--group", action="append", default=[], help="name=m1,m2,...")
     parser.add_argument("--interim-path", default=None)
     parser.add_argument("--min-s", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=256)
@@ -668,9 +745,14 @@ def main(argv: list[str] | None = None) -> dict:
     ensembles = {
         name: [m.strip() for m in spec.split(",") if m.strip()] for name, spec in raw_ens.items()
     }
+    raw_groups = _parse_kv_specs(args.group, "group")
+    groups = {
+        name: [m.strip() for m in spec.split(",") if m.strip()] for name, spec in raw_groups.items()
+    }
     report = evaluate_stress_ds1(
         model_specs,
         ensembles=ensembles,
+        groups=groups or None,
         interim_path=args.interim_path,
         min_s=args.min_s,
         batch_size=args.batch_size,
