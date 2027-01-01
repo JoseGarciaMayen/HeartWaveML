@@ -29,7 +29,7 @@ def test_info_endpoint():
     assert resp.status_code == 200
     body = resp.json()
     assert body["api_name"] == "HeartWaveML API"
-    assert "WaveSeq-Transformer" in body["model_info"]["model_type"]
+    assert "WaveSeq-MF-Transformer" in body["model_info"]["model_type"]
     assert body["model_info"]["runtime"] in {"onnxruntime", "pytorch"}
 
 

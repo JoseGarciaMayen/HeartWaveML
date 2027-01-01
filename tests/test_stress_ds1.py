@@ -220,6 +220,70 @@ def test_evaluate_stress_ds1_end_to_end_and_ensemble(tmp_path):
     assert "V_FP" in report["results"]["ensAB"]["stress_majority_s"]
 
 
+def test_evaluate_stress_ds1_groups_and_combo(tmp_path):
+    csv_path = tmp_path / "ds1_groups.csv"
+    _write_synthetic_ds1_csv(csv_path)
+    params = {
+        "wave_dim": 16,
+        "tab_dim": 16,
+        "temporal_blocks": 1,
+        "num_heads": 4,
+        "ff_dim": 32,
+        "head_units": 16,
+        "epochs": 1,
+        "batch_size": 16,
+        "val_batch_size": 32,
+        "train_stride": 2,
+        "patience": 1,
+        "use_amp": False,
+    }
+    dir_s1 = tmp_path / "trf_s1"
+    dir_s2 = tmp_path / "trf_s2"
+    for d, seed in ((dir_s1, 1), (dir_s2, 2)):
+        run_wave_sequence_cv(
+            "transformer",
+            interim_path=csv_path,
+            feature_mode="patient_rel",
+            wave_mode="raw",
+            window=5,
+            n_splits=3,
+            params=params,
+            seed=seed,
+            device="cpu",
+            save_dir=d,
+            save_folds=True,
+            verbose=False,
+        )
+
+    report = evaluate_stress_ds1(
+        {"s1": dir_s1, "s2": dir_s2},
+        groups={"trf": ["s1", "s2"]},
+        interim_path=csv_path,
+        min_s=10,
+        batch_size=32,
+        device="cpu",
+        use_amp=False,
+    )
+    for k in ("s1", "s2"):
+        r = report["results"][k]
+        exp_combo = (
+            0.50 * r["normal_oof"]["f1_macro"]
+            + 0.30 * r["stress_s_ref"]["f1_macro"]
+            + 0.20 * r["stress_majority_s"]["f1_NS"]
+        )
+        assert r["DS1_combo"] == pytest.approx(exp_combo)
+        assert r["norm_V_FP"] == r["normal_oof"]["confusion_matrix"][0][2]
+
+    g = report["groups"]["trf"]
+    assert g["members"] == ["s1", "s2"]
+    exp_mean = np.mean([report["results"]["s1"]["DS1_combo"], report["results"]["s2"]["DS1_combo"]])
+    exp_std = np.std(
+        [report["results"]["s1"]["DS1_combo"], report["results"]["s2"]["DS1_combo"]], ddof=0
+    )
+    assert g["metrics"]["DS1_combo"]["mean"] == pytest.approx(exp_mean)
+    assert g["metrics"]["DS1_combo"]["std"] == pytest.approx(exp_std)
+
+
 def test_stress_ds1_loads_each_checkpoint_once_and_reuses_normal(tmp_path, monkeypatch):
     import src.training.stress_ds1 as stress_ds1
 

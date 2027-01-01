@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,7 @@ from sklearn.preprocessing import StandardScaler
 from src.data.cv import (
     build_record_window_indices,
     iter_wave_sequence_folds,
+    load_ds1_beat_subclasses,
     load_ds1_wave_dataset,
 )
 from src.data.patient_features import (
@@ -32,6 +34,7 @@ from src.models.engine import (
 )
 from src.models.factory import build_model, load_model
 from src.models.losses import class_weights_tensor
+from src.models.wave_seq import MF_SUBCLASSES_11, compute_inmodel_mf_templates
 from src.tracking import (
     clearml_log_metrics,
     clearml_log_params,
@@ -80,6 +83,9 @@ DEFAULT_DISTILL_CONFIG: dict[str, int | float | str | bool | list[int]] = {
     "kd_alpha": 0.5,
     "kd_temperature": 2.0,
     "student_tab_mode": "all",
+    "use_matched_filter": False,
+    "mf_channels": 11,
+    "mf_kernel_size": 32,
 }
 
 
@@ -258,7 +264,7 @@ def _build_student_model_config(
     window: int,
 ) -> dict:
     wave_channels = [int(c) for c in cfg["wave_channels"]]
-    return {
+    model_cfg = {
         "n_tab": int(n_tab),
         "in_channels": int(in_channels),
         "wave_dim": int(cfg["wave_dim"]),
@@ -276,6 +282,11 @@ def _build_student_model_config(
         "wave_depthwise": bool(cfg["wave_depthwise"]),
         "tcn_depthwise": bool(cfg["tcn_depthwise"]),
     }
+    if bool(cfg.get("use_matched_filter", False)):
+        model_cfg["use_matched_filter"] = True
+        model_cfg["mf_channels"] = int(cfg.get("mf_channels", 11))
+        model_cfg["mf_kernel_size"] = int(cfg.get("mf_kernel_size", 32))
+    return model_cfg
 
 
 def _assert_no_ds2_in_teacher(extra: dict, path: Path) -> None:
@@ -339,10 +350,28 @@ def run_distill_cv(
     ref_shift_prob = float(cfg["ref_shift_prob"])
     s_burst_prob = float(cfg["s_burst_prob"])
     use_ref_or_burst = ref_drop_prob > 0.0 or ref_shift_prob > 0.0 or s_burst_prob > 0.0
+    use_matched_filter = bool(cfg.get("use_matched_filter", False))
+    mf_channels = int(cfg.get("mf_channels", 11))
+    mf_kernel_size = int(cfg.get("mf_kernel_size", 32))
+    if use_matched_filter and mf_channels != len(MF_SUBCLASSES_11):
+        raise ValueError(
+            f"Template-initialized matched filter requires mf_channels={len(MF_SUBCLASSES_11)}, "
+            f"got {mf_channels}."
+        )
 
     X_wave, X_tab, y, records, feature_cols = load_ds1_wave_dataset(
         interim_path, feature_mode=feature_mode, wave_mode=wave_mode
     )
+    ds1_subclasses = (
+        load_ds1_beat_subclasses(interim_path, records=records) if use_matched_filter else None
+    )
+    if use_matched_filter and ds1_subclasses is None:
+        warnings.warn(
+            "DS1 .atr subclass annotations unavailable; falling back to 3-class parent "
+            "matched-filter templates.",
+            UserWarning,
+            stacklevel=2,
+        )
     student_tab_mode = str(cfg.get("student_tab_mode", "all"))
     s_tab_idx = select_student_tab_indices(feature_cols, student_tab_mode)
     s_tab_idx_t = (
@@ -467,6 +496,16 @@ def run_distill_cv(
                 window=window,
             )
             model = build_model("wave_seq", model_config).to(target_device)
+            if use_matched_filter:
+                assert fold.train_indices is not None
+                tr_subs = None if ds1_subclasses is None else ds1_subclasses[fold.train_indices]
+                templates = compute_inmodel_mf_templates(
+                    fold.X_train_wave,
+                    fold.y_train,
+                    tr_subs,
+                    kernel_size=mf_kernel_size,
+                )
+                model.init_mf_templates(templates)
             student_params = count_parameters(model)
 
             weight_power = float(cfg["weight_power"])
@@ -728,9 +767,27 @@ def train_full_ds1_student(
         torch.backends.cudnn.benchmark = True
     seed_everything(seed)
 
+    use_matched_filter = bool(cfg.get("use_matched_filter", False))
+    mf_channels = int(cfg.get("mf_channels", 11))
+    mf_kernel_size = int(cfg.get("mf_kernel_size", 32))
+    if use_matched_filter and mf_channels != len(MF_SUBCLASSES_11):
+        raise ValueError(
+            f"Template-initialized matched filter requires mf_channels={len(MF_SUBCLASSES_11)}, "
+            f"got {mf_channels}."
+        )
     X_wave, X_tab, y, records, feature_cols = load_ds1_wave_dataset(
         interim_path, feature_mode=feature_mode, wave_mode=wave_mode
     )
+    ds1_subclasses = (
+        load_ds1_beat_subclasses(interim_path, records=records) if use_matched_filter else None
+    )
+    if use_matched_filter and ds1_subclasses is None:
+        warnings.warn(
+            "DS1 .atr subclass annotations unavailable; falling back to 3-class parent "
+            "matched-filter templates.",
+            UserWarning,
+            stacklevel=2,
+        )
     student_tab_mode = str(cfg.get("student_tab_mode", "all"))
     s_tab_idx = select_student_tab_indices(feature_cols, student_tab_mode)
     s_tab_idx_t = (
@@ -821,6 +878,14 @@ def train_full_ds1_student(
         window=window,
     )
     model = build_model("wave_seq", model_config).to(target_device)
+    if use_matched_filter:
+        templates = compute_inmodel_mf_templates(
+            X_wave,
+            y,
+            ds1_subclasses,
+            kernel_size=mf_kernel_size,
+        )
+        model.init_mf_templates(templates)
     n_params = count_parameters(model)
 
     weight_power = float(cfg["weight_power"])
@@ -975,6 +1040,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--kd-alpha", type=float, default=None)
     parser.add_argument("--kd-temperature", type=float, default=None)
     parser.add_argument("--student-tab-mode", choices=["all", "rr_only"], default=None)
+    parser.add_argument("--matched-filter", action="store_true")
     parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default=None)
@@ -1021,6 +1087,8 @@ def main(argv: list[str] | None = None) -> dict:
         params["wave_depthwise"] = True
     if args.tcn_depthwise:
         params["tcn_depthwise"] = True
+    if args.matched_filter:
+        params["use_matched_filter"] = True
     if args.no_amp:
         params["use_amp"] = False
 

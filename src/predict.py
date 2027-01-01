@@ -114,14 +114,27 @@ def model_artifacts_available(model_path: str = DEFAULT_MODEL_PATH) -> bool:
     return path.is_file()
 
 
+def _read_ensemble_meta(model_dir: Path) -> dict:
+    summary_path = model_dir / "cv_summary.json"
+    if not summary_path.is_file():
+        return {}
+    try:
+        data = json.loads(summary_path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
 def describe_model(model_path: str = DEFAULT_MODEL_PATH) -> dict:
     path = Path(model_path)
     default_window = int(WAVE_SEQ.get("window", 45))
     if _is_onnx_model_dir(path):
         meta = json.loads((path / "metadata.json").read_text())
         quant = meta.get("quantization", "fp32")
+        uses_mf = bool(meta.get("use_matched_filter", False))
+        base_name = "WaveSeq-MF-Transformer" if uses_mf else "WaveSeq-Transformer"
         return {
-            "model_type": meta.get("model_name") or f"WaveSeq-Transformer (ONNX {quant})",
+            "model_type": meta.get("model_name") or f"{base_name} (ONNX {quant})",
             "runtime": "onnxruntime",
             "quantization": quant,
             "n_params": meta.get("n_params"),
@@ -129,20 +142,32 @@ def describe_model(model_path: str = DEFAULT_MODEL_PATH) -> dict:
             "stride": int(meta.get("default_stride", DEFAULT_ONNX_STRIDE)),
         }
     if path.is_dir() and any((path / "folds").glob("fold_*.pt")):
+        summary = _read_ensemble_meta(path)
+        uses_mf = bool(summary.get("params", {}).get("use_matched_filter", False))
+        model_type = (
+            "WaveSeq-MF-Transformer (5-fold ensemble)"
+            if uses_mf
+            else "WaveSeq-Transformer (5-fold ensemble)"
+        )
         return {
-            "model_type": "WaveSeq-Transformer (5-fold ensemble)",
+            "model_type": model_type,
             "runtime": "pytorch",
-            "window": default_window,
+            "window": int(summary.get("window", default_window)),
         }
     if "onnx" in path.name.lower():
         return {
-            "model_type": "WaveSeq-Transformer-Med (distilled ONNX INT8)",
+            "model_type": "WaveSeq-MF-Transformer-Med (distilled ONNX INT8)",
             "runtime": "onnxruntime",
             "window": default_window,
             "stride": DEFAULT_ONNX_STRIDE,
         }
+    uses_mf = bool(WAVE_SEQ.get("use_matched_filter", False))
     return {
-        "model_type": "WaveSeq-Transformer (5-fold ensemble)",
+        "model_type": (
+            "WaveSeq-MF-Transformer (5-fold ensemble)"
+            if uses_mf
+            else "WaveSeq-Transformer (5-fold ensemble)"
+        ),
         "runtime": "pytorch",
         "window": default_window,
     }

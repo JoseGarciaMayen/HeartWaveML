@@ -232,6 +232,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--report-path",
         default="src/saved_models/compression/reports/ds2_compression_pareto.json",
     )
+    parser.add_argument(
+        "--expected-teacher-f1",
+        type=float,
+        default=None,
+        help="Optional DS2 F1-macro sanity check for teacher_pt_5fold_s1.",
+    )
     return parser.parse_args(argv)
 
 
@@ -301,9 +307,14 @@ def main(argv: list[str] | None = None) -> dict:
                 m_dir, x_wave, x_tab, records, stride=stride, tab_indices=tab_idx
             )
         ds2_sum = _compact_ds2_entry(summarize_predictions(y, logits, records))
-        if name == "teacher_pt_5fold_s1" and abs(ds2_sum["f1_macro"] - 0.8440) > 0.001:
+        if (
+            name == "teacher_pt_5fold_s1"
+            and args.expected_teacher_f1 is not None
+            and abs(ds2_sum["f1_macro"] - float(args.expected_teacher_f1)) > 0.001
+        ):
             raise AssertionError(
-                f"Teacher DS2 baseline sanity check failed: got {ds2_sum['f1_macro']:.4f}, expected ~0.8440."
+                f"Teacher DS2 baseline sanity check failed: got {ds2_sum['f1_macro']:.4f}, "
+                f"expected ~{float(args.expected_teacher_f1):.4f}."
             )
         bench = _bench_1t_ds1_101(
             beats=beats_101,

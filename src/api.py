@@ -29,7 +29,7 @@ except ImportError as e:
 
     def describe_model(*_args, **_kwargs) -> dict:
         return {
-            "model_type": "WaveSeq-Transformer-Med (distilled ONNX INT8)",
+            "model_type": "WaveSeq-MF-Transformer-Med (distilled ONNX INT8)",
             "runtime": "onnxruntime",
             "window": WAVE_WINDOW,
         }

@@ -1,6 +1,6 @@
 outs:
-- md5: ea8f5cd0bd1d5709f97980d504662c2e.dir
-  size: 79404
+- md5: 9ab003f675415049541a14a22682ee6c.dir
+  size: 83639
   nfiles: 3
   hash: md5
   path: wave_seq_trf_tiny_onnx

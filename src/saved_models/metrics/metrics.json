@@ -65,16 +65,16 @@
         "cv_f1_macro": 0.5503
     },
     "wave_seq_transformer": {
-        "accuracy": 0.9623,
-        "precision": 0.9609,
-        "recall": 0.9623,
-        "f1_N": 0.9798,
-        "f1_S": 0.6737,
-        "f1_V": 0.8785,
-        "f1_macro": 0.844,
-        "f1_weighted": 0.9611,
-        "f2_macro": 0.8316,
-        "f2_weighted": 0.9617,
-        "cv_f1_macro": 0.7899
+        "accuracy": 0.9762,
+        "precision": 0.9766,
+        "recall": 0.9762,
+        "f1_N": 0.9875,
+        "f1_S": 0.8786,
+        "f1_V": 0.8896,
+        "f1_macro": 0.9186,
+        "f1_weighted": 0.9764,
+        "f2_macro": 0.9238,
+        "f2_weighted": 0.9763,
+        "cv_f1_macro": 0.8043
     }
 }
