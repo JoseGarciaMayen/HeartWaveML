@@ -357,3 +357,12 @@ def test_onnx_export_and_int8_dyn_parity_for_matched_filter(tmp_path):
             :, window // 2, :
         ].numpy()
     assert np.allclose(ort_fp32, pt_logits, atol=1e-4)
+
+
+def test_eval_compression_ds2_expected_teacher_f1_arg():
+    from src.training import eval_compression_ds2
+
+    assert eval_compression_ds2.parse_args([]).expected_teacher_f1 is None
+    assert eval_compression_ds2.parse_args(
+        ["--expected-teacher-f1", "0.9186"]
+    ).expected_teacher_f1 == pytest.approx(0.9186)
