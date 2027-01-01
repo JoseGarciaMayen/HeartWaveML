@@ -6,7 +6,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.x-ee4c2c.svg)](https://pytorch.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Kaggle](https://img.shields.io/badge/📊-Kaggle_Notebook-blue.svg)](https://www.kaggle.com/code/josegarciamayen/heartwaveml)
+[![Kaggle](https://img.shields.io/badge/📊-Kaggle_Notebook-blue.svg)](https://www.kaggle.com/code/josegarciamayen/heartwaveml-notebook)
 
 ![HeartWaveML](https://github.com/JoseGarciaMayen/HeartWaveML/blob/main/assets/heartwaveml_title.png)
 
@@ -152,7 +152,7 @@ than an intra-patient split.
 
 - Experiment tracking using **ClearML**.
 
-- **Notebook** for interactive experiments and visualization [here](https://www.kaggle.com/code/josegarciamayen/heartwaveml)
+- **Notebook** for interactive experiments and visualization [here](https://www.kaggle.com/code/josegarciamayen/heartwaveml-notebook)
 
 - **DVC** with **Dagshub s3 bucket** for data versioning and keeping track of our models.
 
