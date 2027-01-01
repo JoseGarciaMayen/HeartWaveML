@@ -146,7 +146,7 @@ than an intra-patient split.
 ## Features
 - Data **preprocessing** and **feature extraction** from raw ECG signals.
 
-- **Training** of several sequence models (**WaveSeq-Transformer**, Seq2Seq BiLSTM, Transformer, TCN) and a CNN-MLP baseline using **PyTorch**.
+- **Training** of several sequence models (**WaveSeq-MF-Transformer**, Seq2Seq BiLSTM, Transformer, TCN) and a CNN-MLP baseline using **PyTorch**.
 
 - Model **evaluation** using appropriate metrics for multiclass classification.
 
@@ -172,7 +172,7 @@ docker pull josegm61/heartwaveml:latest
 docker run -p 8000:8000 josegm61/heartwaveml:latest
 ```
 
-The API serves the distilled `trf_med` ONNX INT8 model by default on http://localhost:8000 (override with `HEARTWAVEML_MODEL_PATH` if you mount another artifact). You can open `web/index.html` in your browser to interact with it or check every endpoint at the [Swagger UI](http://localhost:8000/docs).
+The API serves the distilled `trf_med_mf` ONNX INT8 model by default on http://localhost:8000 (override with `HEARTWAVEML_MODEL_PATH` if you mount another artifact). You can open `web/index.html` in your browser to interact with it or check every endpoint at the [Swagger UI](http://localhost:8000/docs).
 
 ### 2️⃣ Use pretrained models and datasets (via DVC)
 If you want to use the trained models and datasets:
@@ -187,7 +187,7 @@ If you prefer to generate the dataset and train the models yourself:
 ```bash
 pip install -r requirements-dev.txt
 make data        # download MIT-BIH and build base/feat/seq datasets
-make train       # train the production 5-fold WaveSeq-Transformer
+make train       # train the production 5-fold WaveSeq-MF-Transformer
 make eval        # evaluate trained models and refresh metrics.json
 make serve       # start the FastAPI server at http://localhost:8000
 ```
@@ -377,7 +377,7 @@ And then we split the data into train, validation and test. Each model consumes 
 | **base** | Scaled and filtered 187-sample signal | (kept for reference) |
 | **feat** | Signal + 46 engineered features | CNN-MLP, XGBoost |
 | **seq** | (N, W, 46) sequence windows around each beat | Legacy Seq2Seq, Transformer, TCN |
-| **wave_seq** | (W, 2, 187) patient-normalized waveforms + (W, 61) patient-relative features | WaveSeq-Transformer (production) |
+| **wave_seq** | (W, 2, 187) patient-normalized waveforms + (W, 61) patient-relative features | WaveSeq-MF-Transformer (production) |
 
 </div>
 
@@ -393,9 +393,9 @@ single-machine and multi-machine setup.
 
 ## Next Steps
 
-Model compression and PyTorch-free ONNX Runtime serving are now complete (`trf_med` INT8 powers the API by default; `trf_tiny` INT8 is tracked in DVC for edge deployment). The remaining milestone is physical hardware prototyping:
+Model compression and PyTorch-free ONNX Runtime serving are now complete (`trf_med_mf` INT8 powers the API by default; `trf_tiny_mf` INT8 is tracked in DVC for edge deployment). The remaining milestone is physical hardware prototyping:
 
-- **Physical hardware prototype (ESP32-S3 + AD8232)**: capture live 360 Hz single-lead ECG with a battery-powered ESP32-S3 and an AD8232 front-end, validating real-time classification first via wireless streaming to the compressed API/pipeline and then exporting `trf_tiny` (`14,663` params, `~15 KB` INT8 weights) to TFLite Micro / ESP-DL on-device as a technical prototype (not a medical diagnostic tool).
+- **Physical hardware prototype (ESP32-S3 + AD8232)**: capture live 360 Hz single-lead ECG with a battery-powered ESP32-S3 and an AD8232 front-end, validating real-time classification first via wireless streaming to the compressed API/pipeline and then exporting `trf_tiny_mf` (`15,224` params, `79.8 KB` ONNX / `~16 KB` INT8 weights) to TFLite Micro / ESP-DL on-device as a technical prototype (not a medical diagnostic tool).
 
 ## Citation
 

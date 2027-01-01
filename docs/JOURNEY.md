@@ -100,7 +100,7 @@ worth remembering for next time:
   fails there with a missing `Python.h` error until those system packages
   are present.
 
-See [`README.md`](../README.md#distributed-tuning-with-clearml) for the
+See [`README.md`](../README.md#distributed-runs-with-clearml) for the
 concrete, reproducible steps to set this up.
 
 ## 7. PyTorch migration (parity first)
@@ -159,7 +159,7 @@ normal + stress comparisons (`0.790` normal OOF, `0.749` `stress_s_ref` with
 
 ## 11. Where things stand
 
-The promoted production model is **WaveSeq-Transformer (W=45, 5-fold)**,
+At this milestone, the promoted production model was **WaveSeq-Transformer (W=45, 5-fold)** (later superseded by WaveSeq-MF-Transformer in Section 14),
 which reaches **`f1_macro = 0.844`** on the locked DS2 inter-patient test
 set (`F1-N = 0.980`, `F1-S = 0.674`, `F1-V = 0.878`, Accuracy `0.962`,
 `AP-S = 0.765`, `AP-V = 0.941`), surpassing the project's `0.80` target.
@@ -285,11 +285,12 @@ hardening ladder stays completely consistent: `patient_rel` (`0.661`) <
 
 Instead of replacing our Transformer or adding noisy external channels, we
 added a minimal optional matched-filter branch (`use_matched_filter=True` in
-`src/models/wave_seq.py`) inside `WaveEncoder1D`:
+`src/models/wave_seq.py`) inside `WaveSeqNet.encode_beats`:
 
-- First derivative of the raw beat downsampled to `64` samples, passed through
-  a trainable `Conv1d(1 -> 11, kernel_size=32)` + `BatchNorm1d(11)` + global
-  max pooling, concatenated with the beat feature projection.
+- First derivative of the centered `500 ms` beat window (`3:183` at `360 Hz`,
+  channel 0) resampled to `64` samples, passed through a trainable
+  `Conv1d(1 -> 11, kernel_size=32)` + `BatchNorm1d(11)` + `tanh` + global
+  max pooling, concatenated with the 61 tabular features before `tab_proj`.
 - Exact parameter overhead: **`+913` params/fold** (`211,468`/fold, `1,057,340`
   for the 5-fold ensemble, `+0.43%`).
 - **Where the 11 templates come from**: the 11 kernels are initialized from the
@@ -413,5 +414,5 @@ With model compression and PyTorch-free ONNX serving complete, the next phase
 targets real-time ECG acquisition on hardware: connecting an AD8232 front-end
 to a battery-powered ESP32-S3 sampling at 360 Hz, validating live classification
 first via wireless streaming to the compressed pipeline and then porting
-`trf_tiny` to TFLite Micro / ESP-DL (`int8` static) plus C++ feature
+`trf_tiny_mf` to TFLite Micro / ESP-DL (`int8` static) plus C++ feature
 extraction on-device as a non-clinical technical prototype.
