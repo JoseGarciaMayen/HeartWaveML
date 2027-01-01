@@ -20,6 +20,7 @@ from src.training.export_onnx import (
     OnnxWaveSeqRunner,
     build_strided_tile_plan,
     export_wave_seq_to_onnx,
+    quantize_onnx_dir,
 )
 
 
@@ -284,3 +285,75 @@ def test_student_tab_mode_rr_only_slicing_and_distill_step():
         center_idx=7,
     )
     assert np.isfinite(loss)
+
+
+def test_onnx_export_and_int8_dyn_parity_for_matched_filter(tmp_path):
+    pytest.importorskip("onnxruntime")
+    torch.manual_seed(13)
+    window = 15
+    cfg = {
+        "n_tab": 10,
+        "in_channels": 2,
+        "wave_channels": [8, 8, 12, 12],
+        "wave_depthwise": False,
+        "tcn_depthwise": False,
+        "wave_dim": 8,
+        "tab_dim": 8,
+        "temporal_type": "transformer",
+        "temporal_blocks": 1,
+        "kernel_size": 3,
+        "num_heads": 4,
+        "ff_dim": 32,
+        "head_units": 8,
+        "dropout": 0.0,
+        "num_classes": 3,
+        "max_len": window,
+        "use_matched_filter": True,
+        "mf_channels": 11,
+        "mf_kernel_size": 32,
+    }
+    model = WaveSeqNet(**cfg).eval()
+    mean = np.linspace(-0.5, 0.5, 10, dtype=np.float32)
+    scale = np.linspace(0.5, 2.0, 10, dtype=np.float32)
+    ckpt = tmp_path / "mf_model.pt"
+    save_checkpoint(
+        ckpt,
+        model,
+        model_type="wave_seq",
+        config=cfg,
+        best_f1_macro=0.6,
+        epoch=1,
+        extra={
+            "feature_mode": "patient_rel_q80_clean",
+            "wave_mode": "raw",
+            "feature_cols": [f"f{i}" for i in range(10)],
+            "window": window,
+            "scaler_mean": mean.tolist(),
+            "scaler_scale": scale.tolist(),
+        },
+    )
+    fp32_dir = tmp_path / "onnx_fp32"
+    meta = export_wave_seq_to_onnx(ckpt, fp32_dir, verify_atol=1e-4)
+    assert meta["max_abs_diff"] < 1e-4
+
+    int8_dir = tmp_path / "onnx_int8_dyn"
+    qmeta = quantize_onnx_dir(fp32_dir, int8_dir, mode="int8_dyn")
+    assert qmeta["quantization"] == "int8_dyn"
+
+    runner_fp32 = OnnxWaveSeqRunner(fp32_dir, intra_op_threads=1)
+    runner_int8 = OnnxWaveSeqRunner(int8_dir, intra_op_threads=1)
+    rng = np.random.default_rng(21)
+    xw = rng.standard_normal((23, 2, 187), dtype=np.float32)
+    xt = rng.standard_normal((23, 10), dtype=np.float32)
+    ort_fp32, _ = runner_fp32.predict_arrays(xw, xt, stride=1)
+    ort_int8, _ = runner_int8.predict_arrays(xw, xt, stride=15)
+    assert ort_int8.shape == (23, 3) and np.isfinite(ort_int8).all()
+
+    xt_scaled = ((xt - mean) / scale).astype(np.float32)
+    with torch.inference_mode():
+        emb = model.encode_beats(torch.from_numpy(xw), torch.from_numpy(xt_scaled))
+        win_idxs, _, _ = build_strided_tile_plan(23, window, 1)
+        pt_logits = model.forward_temporal(emb[torch.from_numpy(win_idxs)])[
+            :, window // 2, :
+        ].numpy()
+    assert np.allclose(ort_fp32, pt_logits, atol=1e-4)

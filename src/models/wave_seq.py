@@ -1,11 +1,77 @@
 from __future__ import annotations
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from src.models.tcn import TCNBlock
 from src.models.transformer import PositionalEncoding
+
+MF_SUBCLASSES_11: tuple[str, ...] = ("N", "L", "R", "e", "j", "A", "a", "J", "S", "V", "E")
+MF_SUBCLASS_PARENT: dict[str, int] = {
+    "N": 0,
+    "L": 0,
+    "R": 0,
+    "e": 0,
+    "j": 0,
+    "A": 1,
+    "a": 1,
+    "J": 1,
+    "S": 1,
+    "V": 2,
+    "E": 2,
+}
+
+
+def extract_inmodel_deriv64(x_wave_ch0: torch.Tensor) -> torch.Tensor:
+    """Slice centered 500 ms (3:183 at 360 Hz), resample to 64, compute 1st derivative."""
+    seg = x_wave_ch0[:, :, 3:183] if x_wave_ch0.shape[-1] >= 183 else x_wave_ch0
+    x64 = F.interpolate(seg.float(), size=64, mode="linear", align_corners=False).to(seg.dtype)
+    return torch.cat([torch.zeros_like(x64[:, :, :1]), x64[:, :, 1:] - x64[:, :, :-1]], dim=-1)
+
+
+def compute_inmodel_mf_templates(
+    x_wave_tr: np.ndarray,
+    y_tr: np.ndarray,
+    subclasses_tr: np.ndarray | None = None,
+    *,
+    kernel_size: int = 32,
+) -> np.ndarray:
+    """Compute 11 subclass matched-filter templates from training-fold ch0 waveforms."""
+    k = int(kernel_size)
+    if k < 1 or k > 64:
+        raise ValueError(f"kernel_size must be in [1, 64], got {kernel_size}.")
+    x_arr = np.asarray(x_wave_tr[:, 0:1, :], dtype=np.float32)
+    y_arr = np.asarray(y_tr, dtype=np.int64)
+    if len(x_arr) != len(y_arr):
+        raise ValueError(f"Length mismatch: x_wave_tr={len(x_arr)}, y_tr={len(y_arr)}.")
+    with torch.no_grad():
+        d64 = extract_inmodel_deriv64(torch.from_numpy(x_arr)).squeeze(1).numpy()
+
+    s0 = (64 - k) // 2
+    s1 = s0 + k
+    templates = np.zeros((len(MF_SUBCLASSES_11), k), dtype=np.float32)
+
+    if subclasses_tr is not None:
+        raw_subs = np.asarray(subclasses_tr, dtype=str)
+        if len(raw_subs) != len(y_arr):
+            raise ValueError(f"Length mismatch: subclasses_tr={len(raw_subs)}, y_tr={len(y_arr)}.")
+        subs = np.where(raw_subs == "·", "N", raw_subs)
+        valid_m = np.isin(subs, list(MF_SUBCLASS_PARENT))
+        for i, sc in enumerate(MF_SUBCLASSES_11):
+            m = subs == sc
+            if np.any(m):
+                templates[i] = d64[m, s0:s1].mean(axis=0)
+            else:
+                pm = valid_m & (y_arr == MF_SUBCLASS_PARENT[sc])
+                templates[i] = d64[pm, s0:s1].mean(axis=0) if np.any(pm) else 0.0
+    else:
+        for i, sc in enumerate(MF_SUBCLASSES_11):
+            pm = y_arr == MF_SUBCLASS_PARENT[sc]
+            templates[i] = d64[pm, s0:s1].mean(axis=0) if np.any(pm) else 0.0
+
+    return templates
 
 
 class WaveEncoder1D(nn.Module):
@@ -101,6 +167,9 @@ class WaveSeqNet(nn.Module):
         wave_channels: tuple[int, int, int, int] | list[int] = (24, 48, 64, 64),
         wave_depthwise: bool = False,
         tcn_depthwise: bool = False,
+        use_matched_filter: bool = False,
+        mf_channels: int = 11,
+        mf_kernel_size: int = 32,
     ) -> None:
         super().__init__()
         if temporal_type not in {"tcn", "transformer", "bilstm"}:
@@ -108,6 +177,14 @@ class WaveSeqNet(nn.Module):
                 f"Unknown temporal_type '{temporal_type}'. "
                 "Expected one of: tcn, transformer, bilstm."
             )
+        self.use_matched_filter = bool(use_matched_filter)
+        self.mf_channels = int(mf_channels)
+        self.mf_kernel_size = int(mf_kernel_size)
+        if self.use_matched_filter:
+            if self.mf_channels <= 0:
+                raise ValueError(f"mf_channels must be positive, got {mf_channels}.")
+            if self.mf_kernel_size < 1 or self.mf_kernel_size > 64:
+                raise ValueError(f"mf_kernel_size must be in [1, 64], got {mf_kernel_size}.")
 
         self.wave_encoder = WaveEncoder1D(
             in_channels=in_channels,
@@ -116,8 +193,14 @@ class WaveSeqNet(nn.Module):
             channels=wave_channels,
             depthwise=wave_depthwise,
         )
+        if self.use_matched_filter:
+            self.mf_conv = nn.Conv1d(
+                1, self.mf_channels, kernel_size=self.mf_kernel_size, padding=0, bias=True
+            )
+            self.mf_bn = nn.BatchNorm1d(self.mf_channels)
+        tab_in_dim = n_tab + (self.mf_channels if self.use_matched_filter else 0)
         self.tab_proj = nn.Sequential(
-            nn.Linear(n_tab, tab_dim),
+            nn.Linear(tab_in_dim, tab_dim),
             nn.LayerNorm(tab_dim),
             nn.GELU(),
             nn.Dropout(dropout),
@@ -179,10 +262,34 @@ class WaveSeqNet(nn.Module):
             nn.Linear(head_units, num_classes),
         )
 
+    def init_mf_templates(self, templates: np.ndarray) -> None:
+        """Initialize matched-filter conv weights with class/subclass derivative templates."""
+        if not self.use_matched_filter:
+            raise ValueError("init_mf_templates requires use_matched_filter=True.")
+        arr = np.asarray(templates, dtype=np.float32)
+        expected = (self.mf_channels, self.mf_kernel_size)
+        if arr.shape != expected:
+            raise ValueError(f"Expected MF templates shape {expected}, got {arr.shape}.")
+        with torch.no_grad():
+            self.mf_conv.weight.copy_(torch.from_numpy(arr).unsqueeze(1))
+            assert self.mf_conv.bias is not None
+            self.mf_conv.bias.zero_()
+
     def encode_beats(self, x_wave: torch.Tensor, x_tab: torch.Tensor) -> torch.Tensor:
         """Encode individual beats (N, C, L) + (N, F) -> (N, d_model)."""
         wave_emb = self.wave_encoder(x_wave)
-        tab_emb = self.tab_proj(x_tab)
+        if self.use_matched_filter:
+            d64 = extract_inmodel_deriv64(x_wave[:, 0:1, :])
+            pad_left = (self.mf_kernel_size - 1) // 2
+            pad_right = self.mf_kernel_size // 2
+            mf = (
+                torch.tanh(self.mf_bn(self.mf_conv(F.pad(d64, (pad_left, pad_right)))))
+                .max(dim=-1)
+                .values
+            )
+            tab_emb = self.tab_proj(torch.cat([x_tab, mf], dim=-1))
+        else:
+            tab_emb = self.tab_proj(x_tab)
         return torch.cat([wave_emb, tab_emb], dim=-1)
 
     def forward_temporal(self, h: torch.Tensor) -> torch.Tensor:
