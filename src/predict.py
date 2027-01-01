@@ -136,7 +136,7 @@ def describe_model(model_path: str = DEFAULT_MODEL_PATH) -> dict:
         }
     if "onnx" in path.name.lower():
         return {
-            "model_type": "WaveSeq-Transformer-Med (distilled ONNX INT8)",
+            "model_type": "WaveSeq-MF-Transformer-Med (distilled ONNX INT8)",
             "runtime": "onnxruntime",
             "window": default_window,
             "stride": DEFAULT_ONNX_STRIDE,
