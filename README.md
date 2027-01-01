@@ -57,47 +57,51 @@ uncorrupted features, and kept because it's competitive.
 | Transformer (W=45) | 0.960 | 0.555 | 0.793 | 0.769 |
 | WaveSeq-TCN (W=31, 5-fold)* | 0.978 | 0.433 | 0.901 | 0.771 |
 | WaveSeq-BiLSTM (W=31, 5-fold)* | 0.980 | 0.449 | 0.906 | 0.778 |
-| **WaveSeq-Transformer (W=45, 5-fold)** | **0.980** | **0.674** | **0.878** | **0.844** |
+| WaveSeq-Transformer (W=45, 5-fold)* | 0.980 | 0.674 | 0.878 | 0.844 |
+| **WaveSeq-MF-Transformer (W=45, 5-fold)** | **0.988** | **0.879** | **0.890** | **0.919** |
 
 </div>
 
-**WaveSeq-Transformer (W=45, 5-fold)** is the promoted production model and surpasses the project's inter-patient `f1_macro >= 0.80` target (DS2 test detail: Accuracy `0.962`, S Precision/Recall `0.778/0.594`, V Precision/Recall `0.860/0.897`, AP-S `0.765`, AP-V `0.941`). It fuses raw 2-channel beat waveforms (`WaveEncoder1D`) with 61 patient-relative and matched-filter template features (`patient_rel_q80_clean`) in a 2-block pre-norm Transformer, trained with 5-fold patient-wise CV on DS1 and served via equal-weight logit averaging.
+**WaveSeq-MF-Transformer (W=45, 5-fold)** is the promoted production teacher (DS2 test detail: Accuracy `0.976`, S Precision/Recall `0.863/0.894`, V Precision/Recall `0.877/0.902`, AP-S `0.915`, AP-V `0.942`, `N->V` FP `393`, `F_drop` `0.931`). It extends `WaveSeq-Transformer` with a lightweight in-model matched-filter branch (`+913` params/fold, `1,057,340` total, `+0.43%`) initialized strictly from each training fold's 11 MIT-BIH `.atr` AAMI `N/S/V` beat sub-types, fused with raw 2-channel beat waveforms (`WaveEncoder1D`) and 61 patient-relative/template features (`patient_rel_q80_clean`) in a 2-block pre-norm Transformer.
 
-Model selection was performed strictly on DS1 (`51,002` beats) using normal 5-fold out-of-fold metrics plus two stress evaluations (`stress_s_ref` and `stress_majority_s`, computed in `src/training/stress_ds1.py`):
+Model selection was performed strictly on DS1 (`51,002` beats) using normal 5-fold out-of-fold metrics plus two stress evaluations (`stress_s_ref` and `stress_majority_s`, computed in `src/training/stress_ds1.py` with multi-seed `--group` summaries and a `50/30/20` weighted `DS1_combo = 0.50 * norm_F1 + 0.30 * s_ref_F1 + 0.20 * maj_S`):
 
-| DS1 5-fold OOF Variant | Normal F1-macro (N/S/V) | Stress `s_ref` F1 (`S_R`) | Stress `maj_S` F1-NS (`AP_S`) |
-|------------------------|-------------------------|---------------------------|-------------------------------|
-| WaveSeq-Trf W=45 (`patient_rel`) | 0.835 (0.987/0.630/0.886) | 0.629 (0.084) | 0.276 (0.854) |
-| WaveSeq-Trf W=45 (`q80` + `ref_drop`) | 0.809 (0.989/0.541/0.896) | 0.750 (0.333) | 0.424 (0.925) |
-| WaveSeq-TCN W=31 (`q80_clean` + `s_burst`) | 0.738 (0.977/0.404/0.832) | 0.739 (0.417) | 0.562 (0.942) |
-| WaveSeq-BiLSTM W=31 (`q80_clean` + `s_burst`) | 0.751 (0.978/0.452/0.822) | 0.673 (0.418) | 0.598 (0.948) |
-| **WaveSeq-Trf W=45 (`q80_clean` + `s_burst`)** | **0.790** (0.986/0.497/0.887) | 0.749 (**0.489**) | **0.604** (**0.968**) |
+| DS1 5-fold OOF Variant | Normal F1-macro | Stress `s_ref` F1 | Stress `maj_S` F1-NS | `DS1_combo` (50/30/20) | `nVFP` / `maj_VFP` |
+|------------------------|----------------:|------------------:|---------------------:|-----------------------:|-------------------:|
+| WaveSeq-Trf W=45 (`patient_rel`) | 0.835 | 0.629 | 0.276 | 0.661 | - |
+| WaveSeq-Trf W=45 (`q80` + `ref_drop`) | 0.809 | 0.750 | 0.424 | 0.714 | - |
+| WaveSeq-TCN W=31 (`q80_clean` + `s_burst`) | 0.738 | 0.739 | 0.562 | 0.703 | - |
+| WaveSeq-BiLSTM W=31 (`q80_clean` + `s_burst`) | 0.751 | 0.673 | 0.598 | 0.697 | - |
+| Farag (2023) MF-6 (5-fold aligned) | 0.683 | 0.692 | 0.429 | 0.635 | 872 / 215 |
+| WaveSeq-Transformer (3 seeds) | 0.766 +/- 0.018 | 0.738 +/- 0.017 | 0.581 +/- 0.017 | 0.720 +/- 0.014 | 443 / 75 |
+| **WaveSeq-MF-Transformer (6 runs)** | **0.792 +/- 0.009** | **0.760 +/- 0.034** | 0.525 +/- 0.032 | **0.729 +/- 0.016** | 474 / **69** |
+| WaveSeq-MF-Transformer (promoted `seed=42`) | 0.804 | 0.771 | 0.553 | 0.744 | 248 / 73 |
 
-That lead on the DS1 stress benchmarks (`S` recall `0.489` on `stress_s_ref`, `f1_NS` `0.604` and `AP_S` `0.968` on `stress_majority_s`) carried directly into the locked DS2 test set: while `WaveSeq-TCN` (`0.771`) and `WaveSeq-BiLSTM` (`0.778`) already beat every legacy baseline, `WaveSeq-Transformer` pulled clearly ahead on `F1-S` (`0.674` vs `0.433`/`0.449`) and overall `F1-macro` (`0.844`).
+Giving `80%` of `DS1_combo` to full 3-class recordings (`norm` + `s_ref`, including ventricular `V` beats) and `20%` to synthetic `maj_S` prevents overfitting to an artificial `70%` `S` / `0%` `V` collapse test while rejecting architectures that fail it (like Farag MF-6 at `maj_S 0.429` and `nVFP 872`). Across all 6 independent 5-fold runs (`seeds 42-44` x 2 batches), `WaveSeq-MF-Transformer` improves DS1 OOF by `+2.6` pp with `2.1x` lower variance, lifts locked DS2 `F->V` to `0.903 +/- 0.022` (`+11.5` pp vs `0.788 +/- 0.042`, `6/6` runs beat the best baseline), and keeps `maj_VFP` lower (`69` vs `75`). See [docs/JOURNEY.md Section 14](docs/JOURNEY.md#14-in-model-matched-filters-and-multi-seed-ds1-discipline) for the 11-template derivation, `cudnn.benchmark` Fold 3 variance analysis, rejected ablations, and why `F1-S` prevalence (`1.85%` DS1 vs `3.70%` DS2) plus 5-fold ensembling drives the `~0.80 -> ~0.92` gap.
 
 ### Model Compression & Serving
 
-To reduce model size, CPU latency, and Docker image footprint without changing DS1/DS2 discipline, the 5-fold `WaveSeq-Transformer` teacher was distilled on DS1 into compact single-model students, exported to ONNX with embedded `StandardScaler`, quantized to INT8 (`int8_dyn`), and served with strided window tiling (`stride=15`) plus vectorized NumPy preprocessing.
+To reduce model size, CPU latency, and Docker image footprint without changing DS1/DS2 discipline, the 5-fold `WaveSeq-MF-Transformer` teacher was distilled on DS1 into compact single-model students, exported to ONNX (`opset 18`, `max_abs_diff <= 2.15e-6`) with embedded `StandardScaler`, quantized to INT8 (`int8_dyn`), and served with strided window tiling (`stride=15`) plus vectorized NumPy preprocessing.
 
-Student selection was performed strictly on DS1 (5-fold CV + stress checks):
-- `trf_med` (`int8_dyn`, `s=15`) was selected as the API default: DS1 OOF `0.780`, `stress_s_ref` `0.775` (vs teacher `0.749`), and `maj_S` `V_FP` `66` (vs teacher `133`).
-- A DS1 knowledge-distillation ablation on `trf_small` confirmed a `+0.0165` OOF F1-macro gain (`0.7543` with KD `0.5` vs `0.7378` with KD `0.0`).
-- `trf_tiny` (`int8_dyn`, `s=15`) was preserved in DVC as the ultra-light artifact for future ESP32-S3 deployment (DS1 OOF `0.753`, `stress_s_ref` `0.715`, `maj_S` `V_FP` `196`).
+Student selection was performed strictly on DS1 (5-fold fold-aligned KD CV + `stress_ds1`):
+- `trf_med_mf` (`--matched-filter`) beat `med_plain` cleanly on DS1: `norm 0.794` vs `0.774`, `s_ref 0.760` vs `0.737`, `DS1_combo 0.733` vs `0.720` (`nVFP 546` vs `527`).
+- An earlier DS1 KD ablation on `trf_small` confirmed a `+0.0165` OOF F1-macro gain (`0.7543` with KD `0.5` vs `0.7378` with KD `0.0`).
+- `trf_tiny_mf` (`int8_dyn`, `s=15`) was preserved in DVC for future ESP32-S3 deployment (DS1 OOF `0.777`, `s_ref 0.682`, `DS1_combo 0.698`, `nVFP 1,542`).
 - `tcn_small` (`DS1 OOF 0.684`, `s_ref 0.594`) and an RR-only student dropping the 51 morph/template features (class `S` F1 `0.515`, `AP-S 0.560` on DS2) were rejected.
 
 Locked DS2 Pareto comparison (1-thread CPU latency measured end-to-end on DS1 record `101`, `1,862` non-paced beats, using the fast NumPy array preprocessing path):
 
 | Variant | Role | Params | Size | DS1 OOF | DS2 F1-macro (N/S/V) | AP-S / AP-V | 1-thread CPU (prep + neural) | Speedup |
 |---------|------|-------:|-----:|--------:|----------------------|-------------|-----------------------------:|--------:|
-| `WaveSeq-Transformer` 5-fold PyTorch (`s=1`) | Teacher | 1,052,775 | 5,179.5 KB | 0.789 | 0.844 (0.980/0.674/0.879) | 0.765 / 0.941 | 3,411.5 ms (48.7 + 3,331.1) | 1.0x |
-| **`trf_med` ONNX `int8_dyn` (`s=15`)** | **API default** | **98,419** | **238.9 KB** | **0.780** | **0.848 (0.977/0.727/0.840)** | **0.779 / 0.936** | **132.9 ms (53.0 + 73.0)** | **25.7x** |
-| `trf_tiny` ONNX `int8_dyn` (`s=15`) | Edge / ESP32-S3 | 14,663 | 75.7 KB | 0.753 | 0.858 (0.977/0.764/0.831) | 0.813 / 0.935 | 81.7 ms (47.7 + 34.8) | 41.7x |
+| `WaveSeq-MF-Transformer` 5-fold PyTorch (`s=1`) | Teacher | 1,057,340 | 5,206.5 KB | 0.804 | 0.919 (0.988/0.879/0.890) | 0.915 / 0.942 | 3,178.9 ms (46.9 + 3,175.6) | 1.0x |
+| **`trf_med_mf` ONNX `int8_dyn` (`s=15`)** | **API default** | **99,156** | **243.3 KB** | **0.794** | **0.905 (0.986/0.815/0.915)** | **0.884 / 0.959** | **121.6 ms (46.4 + 74.1)** | **26.1x** |
+| `trf_tiny_mf` ONNX `int8_dyn` (`s=15`) | Edge / ESP32-S3 | 15,224 | 79.8 KB | 0.777 | 0.845 (0.967/0.841/0.728) | 0.917 / 0.927 | 86.8 ms (47.7 + 36.0) | 36.6x |
 
-The API runs entirely on `onnxruntime` with no PyTorch dependency (`requirements_api.txt`), cutting both container size and end-to-end serving latency:
+The API runs entirely on `onnxruntime` with no PyTorch dependency (`requirements_api.txt`), cutting both container size and end-to-end serving latency (measured on the prior `trf_med` ONNX INT8 image; rebuild after merging `feat/waveseq-mf` to ship `trf_med_mf` weights):
 - **Docker image size** (compressed registry content size): `769.8 MB` (original TensorFlow) -> `368.1 MB` (PyTorch CPU 5-fold) -> **`190 MB`** (`onnxruntime` INT8 `trf_med`, `836 MB` on disk), `48%` smaller than the PyTorch image and `75%` smaller than the original.
 - **End-to-end Docker `/predict` latency**: `1,906.9 ms -> 237.9 ms` (`8.0x` faster, `~0.13 ms/beat`) on a `1,780`-beat CSV upload including HTTP transfer, CSV parsing, and JSON serialization.
 
-The original 5-fold PyTorch teacher stays tracked in DVC (`src/saved_models/wave_seq_transformer`) and can still be served by overriding `HEARTWAVEML_MODEL_PATH` or `serving.model_path` in `config.yaml`.
+The 5-fold PyTorch teacher stays tracked in DVC (`src/saved_models/wave_seq_transformer`) and can still be served by overriding `HEARTWAVEML_MODEL_PATH` or `serving.model_path` in `config.yaml`.
 
 ### External Cross-Database Validation (INCART)
 
@@ -106,15 +110,15 @@ To measure zero-shot generalization on unseen recordings acquired with different
 | Model | Params | MIT-BIH DS2 F1-macro | INCART Acc | INCART F1 (N/S/V) | V-Prec | `N->V` FP | INCART Macro F1 |
 |-------|-------:|---------------------:|-----------:|-------------------|-------:|----------:|----------------:|
 | Farag (2023) MF-6* | 1,267 | 0.922 | 0.972 | - / 0.552 / - | - | - | 0.812 |
-| **WaveSeq-Transformer 5-fold (Teacher)** | **1,052,775** | 0.855 (0.844 F->V) | **0.972** | **0.987 / 0.493 / 0.933** | **0.937** | **1,223** | **0.804** |
-| `trf_med` ONNX `int8_dyn` (`s=15`) | 98,419 | 0.857 (0.848 F->V) | 0.969 | 0.986 / 0.484 / 0.911 | 0.924 | 1,459 | 0.794 |
-| `trf_tiny` ONNX `int8_dyn` (`s=15`) | 14,663 | 0.867 (0.858 F->V) | 0.952 | 0.975 / 0.511 / 0.849 | 0.783 | 5,006 | 0.778 |
+| **WaveSeq-MF-Transformer 5-fold (Teacher)** | **1,057,340** | 0.931 (0.919 F->V) | **0.974** | **0.988 / 0.450 / 0.937** | **0.962** | **688** | **0.791** |
+| `trf_med_mf` ONNX `int8_dyn` (`s=15`) | 99,156 | 0.917 (0.905 F->V) | 0.967 | 0.984 / 0.417 / 0.916 | 0.903 | 1,922 | 0.772 |
+| `trf_tiny_mf` ONNX `int8_dyn` (`s=15`) | 15,224 | 0.850 (0.845 F->V) | 0.943 | 0.970 / 0.391 / 0.832 | 0.755 | 5,900 | 0.731 |
 
 \* Farag (2023) Table 6 trains on MIT-BIH DS1, validates on MIT-BIH DS2, and evaluates zero-shot on INCART (`Section 6.4` reports `SVEB F1 = 55.18%`; per-class `N`/`V` F1 scores are not tabulated separately). HeartWaveML models are trained on DS1 only.
 
 Key takeaways:
-- **Comparable zero-shot generalization**: despite a `~6.7` pp gap on MIT-BIH DS2 (`0.922` vs `0.855`), the 5-fold teacher reaches `0.804` Macro F1 and `0.972` accuracy on INCART, within `<0.8` pp of Farag (`0.812` / `0.972`).
-- **Distillation is not free under domain shift**: on MIT-BIH DS2 the single-model distilled students slightly beat the teacher (`0.857`/`0.867` vs `0.855`), but on unseen INCART recordings the ranking inverts (`0.804 -> 0.794 -> 0.778`) because single compressed models hallucinate more `V` false positives (`N->V` rises from `1,223` on the teacher to `1,459` on `trf_med` and `5,006` on `trf_tiny`, `4.1x` higher, dropping `V` precision from `0.937` to `0.783`). `trf_med` retains most cross-database precision (`-0.011` F1-macro), whereas `trf_tiny` trades precision under shift for its `75.7 KB` footprint.
+- **Sharper ventricular precision zero-shot**: across 3 seeds on INCART, `WaveSeq-MF-Transformer` averages `0.802 +/- 0.007` Macro F1 (`V-Prec 0.957`, `N->V 816`, **`-32%`** fewer false alarms vs `WaveSeq-Transformer` `1,201`), while the promoted `seed=42` teacher reaches `0.974` accuracy and `N->V 688` (`V-Prec 0.962`). Multi-database results across `INCART`, `SVDB`, `QTDB` (`+3.1` pp, `-35%` `N->V`), and `EDB` (`+0.7` pp) are detailed in [docs/JOURNEY.md Section 14](docs/JOURNEY.md#zero-shot-validation-across-4-external-databases-f_dropped).
+- **Distillation is not free under domain shift**: single compressed students lose cross-database precision (`0.791 -> 0.772 -> 0.731`) because `N->V` false alarms rise from `688` (teacher) to `1,922` (`trf_med_mf`) and `5,900` (`trf_tiny_mf`, `8.6x` higher, dropping `V` precision from `0.962` to `0.755`). `trf_med_mf` keeps solid robustness for API serving (`0.905` DS2 / `0.772` INCART), while `trf_tiny_mf` trades out-of-distribution precision for its `79.8 KB` edge footprint.
 - **Why other databases from Farag (2023) are not compared**: the remaining rows in Farag's Table 6 (INCART random split, QT Database, and PTB Diagnostic) retrain from scratch using a 64/16/20 stratified random beat split (**intra-patient**, mixing beats from the same patients across train and test, with PTB framed as binary normal/abnormal). Because HeartWaveML strictly enforces inter-patient evaluation, only INCART cross-dataset is comparable.
 
 Reproduce this evaluation with:

@@ -23,7 +23,11 @@ inter-patient split was fully enforced (no leakage anywhere in the data
 pipeline), their honest scores plateaued around f1_macro 0.51-0.58. The earlier
 tree ensemble (LGBM, ExtraTrees, CatBoost, CONVXGB) was dropped from the repo,
 while XGBoost was later rebuilt cleanly on fixed features as a standalone
-tabular baseline.
+tabular baseline. Those early tree runs also surfaced an important
+methodological lesson: even before the inter-patient split was locked, a
+single random seed or hyperparameter draw could jump wildly by luck without
+repeating consistently across runs. That motivated the multi-seed averaging
+and DS1 stress-testing discipline adopted later in Section 14.
 
 ## 3. Sequence models beat tabular baselines, consistently
 
@@ -248,7 +252,162 @@ remapping `F -> V` gives `175,823` beats with Macro F1 within `0.03` pp):
   (`-0.011` F1-macro vs the teacher), making it a solid API default, while
   `trf_tiny` trades out-of-distribution precision for its `75.7 KB` footprint.
 
-## 14. Next step: physical hardware prototype (ESP32-S3 + AD8232)
+## 14. In-model matched filters and multi-seed DS1 discipline
+
+Inspired by Farag (2023), we asked whether lightweight matched-filter (MF)
+priors could strengthen `WaveSeq-Transformer` without adopting Farag's full
+architecture or losing inter-patient robustness.
+
+### Multi-seed DS1 selection and weighted `DS1_combo`
+
+Tying back to the early seed-luck lesson in Section 2, evaluating a single
+seed on a small minority class (`944` `S` beats in DS1) rewards variance as
+much as real gains. We extended `src/training/stress_ds1.py` with `--group`
+(`mean +/- std` across seeds) and weighted the composite DS1 score as:
+
+```text
+DS1_combo = 0.50 * normal_oof_f1_macro
+          + 0.30 * stress_s_ref_f1_macro
+          + 0.20 * stress_majority_s_f1_NS
+```
+
+Full 3-class recordings (`51,002` DS1 OOF beats and `17,254` `s_ref` beats,
+both containing ventricular `V` beats) carry `80%` of the weight, while the
+synthetic `1,319`-beat `majority_s` set (`70%` `S` / `30%` `N`, zero `V`
+beats) serves as a `20%` anti-collapse guardrail paired with ventricular
+false-alarm guardrails (`norm_V_FP`, `maj_VFP`). Re-scoring the earlier
+hardening ladder stays completely consistent: `patient_rel` (`0.661`) <
+`q80 + ref_drop` (`0.714`) < `WaveSeq-Transformer` 3-run mean (`0.720 +/- 0.014`,
+`s42=0.741`) < `WaveSeq-MF-Transformer` 6-run mean (`0.729 +/- 0.016`,
+`s42=0.744`).
+
+### What Farag (2023) brings: the 11 AAMI subclass templates
+
+Instead of replacing our Transformer or adding noisy external channels, we
+added a minimal optional matched-filter branch (`use_matched_filter=True` in
+`src/models/wave_seq.py`) inside `WaveEncoder1D`:
+
+- First derivative of the raw beat downsampled to `64` samples, passed through
+  a trainable `Conv1d(1 -> 11, kernel_size=32)` + `BatchNorm1d(11)` + global
+  max pooling, concatenated with the beat feature projection.
+- Exact parameter overhead: **`+913` params/fold** (`211,468`/fold, `1,057,340`
+  for the 5-fold ensemble, `+0.43%`).
+- **Where the 11 templates come from**: the 11 kernels are initialized from the
+  11 MIT-BIH `.atr` beat sub-types inside AAMI `N/S/V` (`N`: `N, L, R, e, j`;
+  `S`: `A, a, J, S`; `V`: `V, E`; excluding `F` and paced/unknown), averaged
+  strictly over each fold's DS1 training records (`load_ds1_beat_subclasses` in
+  `src/data/cv.py`, zero validation leakage) and then fine-tuned end-to-end.
+
+### Why Farag's full model and other hybrids were rejected on DS1
+
+All architecture screening stayed strictly on DS1 (5-fold OOF + stress). Farag's
+full models suffered heavily on `stress_majority_s` and ventricular false
+alarms, so we kept only the trainable MF prior:
+
+| DS1 Candidate | norm F1 | `s_ref` F1 | `maj_S` F1-NS | `DS1_combo` (50/30/20) | `nVFP` | `maj_VFP` | DS2 `F->V` / `F_drop` (ref) |
+|---------------|--------:|-----------:|--------------:|-----------------------:|-------:|----------:|-----------------------------:|
+| Farag MF-6 (5f aligned) | 0.683 | 0.692 | 0.429 | 0.635 | 872 | 215 | 0.846 / 0.865 |
+| Farag Q80 | 0.635 | 0.637 | 0.485 | 0.605 | 1,322 | 310 | 0.803 / 0.822 |
+| `raw_diff` 3rd ch | 0.745 | 0.740 | 0.571 | 0.709 | 1,191 | 66 | 0.808 / 0.816 |
+| External 128 Hz MF (2-ch) | 0.792 | 0.761 | 0.468 | 0.718 | 665 | 89 | 0.912 / 0.922 |
+| Cosine-MF outside `tab_proj` (wave / dual) | 0.735 / 0.772 | 0.694 / 0.742 | 0.578 / 0.590 | 0.691 / 0.727 | 499 / 597 | 34 / 43 | 0.838 / 0.805 (`F->V`) |
+| `MF + LayerNorm` | 0.794 | 0.772 | 0.608 | 0.750 | 671 | 149 | 0.822 / 0.834 |
+
+`MF + LayerNorm` achieved the highest single-seed `DS1_combo` (`0.750`), but
+was rejected on the ventricular false-alarm guardrail (`nVFP = 671`, `2.7x`
+worse than `seed=42` `WaveSeq-MF` at `248`).
+
+### Honest 6-run multi-seed comparison
+
+We ran two independent 3-seed batches (`seeds 42, 43, 44`) of
+`WaveSeq-MF-Transformer` on DS1 only (initial validation scripts and the
+integrated `src/training/cv_wave_seq.py` pipeline) and report all 6 runs
+together so no favorable run is cherry-picked:
+
+| Model (5-fold) | DS1 norm F1 | DS1 `s_ref` | DS1 `maj_S` | `DS1_combo` | `nVFP` | `maj_VFP` | DS2 `F->V` | DS2 `F_drop` |
+|----------------|------------:|------------:|------------:|------------:|-------:|----------:|-----------:|-------------:|
+| `WaveSeq-Transformer` (3 runs) | 0.766 +/- 0.018 | 0.738 +/- 0.017 | 0.581 +/- 0.017 | 0.720 +/- 0.014 | 443 | 75 | 0.788 +/- 0.042 | 0.800 +/- 0.043 |
+| `WaveSeq-MF` Batch 1 (3 runs) | 0.800 +/- 0.004 | 0.784 +/- 0.009 | 0.544 +/- 0.016 | 0.744 +/- 0.002 | 353 | 58 | 0.916 +/- 0.002 | 0.928 +/- 0.003 |
+| `WaveSeq-MF` Batch 2 (3 runs, `cv_wave_seq.py`) | 0.784 +/- 0.001 | 0.736 +/- 0.032 | 0.506 +/- 0.032 | 0.714 +/- 0.004 | 595 | 80 | 0.891 +/- 0.025 | 0.902 +/- 0.025 |
+| **`WaveSeq-MF` All 6 runs** | **0.792 +/- 0.009** | **0.760 +/- 0.034** | **0.525 +/- 0.032** | **0.729 +/- 0.016** | **474** | **69** | **0.903 +/- 0.022** | **0.915 +/- 0.022** |
+| Promoted teacher (`seed=42`) | 0.804 | 0.771 | 0.553 | 0.744 | 248 | 73 | 0.919 | 0.931 |
+
+Deterministic parity checks confirmed `0.0` weight difference after 3 epochs;
+the gap between Batch 1 and Batch 2 comes strictly from non-deterministic GPU
+kernels (`cudnn.benchmark=True`) on Fold 3 (`106, 112, 114, 124, 207`), which
+is bimodal on class `S` and early-stopping epoch, while the other 4 folds match
+closely. Across all 6 runs, `WaveSeq-MF-Transformer` improves DS1 OOF by
+`+2.6` pp with `2.1x` lower variance, improves `s_ref` by `+2.2` pp, trades
+`-5.7` pp on synthetic `maj_S` (still far above Farag's `0.429`), improves
+`DS1_combo` (`0.729` vs `0.720`), lowers `maj_VFP` (`69` vs `75`), and lifts
+locked DS2 `F->V` by **`+11.5` pp** (`6/6` runs beat the best baseline `0.844`).
+The promoted `seed=42` teacher achieves DS2 `F->V 0.9186` (`N=0.988`, `S=0.879`,
+`V=0.890`, Acc `0.976`, S P/R `0.863/0.894`, V P/R `0.877/0.902`, AP-S `0.915`,
+AP-V `0.942`, `N->V 393`) and `F_drop 0.9314`.
+
+### Why DS1 OOF (`~0.80`) jumps to DS2 (`~0.92`)
+
+On the promoted teacher, `F1-N` (`0.988 -> 0.988`) and `F1-V` (`0.912 -> 0.890`)
+stay essentially flat between DS1 OOF and DS2. The entire jump comes from
+**`F1-S` (`0.512 -> 0.879`)**, driven by two structural factors:
+
+1. **de Chazal split prevalence and composition**: DS1 has only `944` `S` beats
+   out of `51,002` (`1.85%`) from heterogeneous patients, whereas DS2 has
+   `1,837` `S` beats out of `49,691` (`3.70%`, `2.0x` prevalence) with more
+   consistent morphology.
+2. **Ensembling and training data size**: DS2 is evaluated with the 5-fold
+   ensemble trained across all `22` DS1 patients, while DS1 OOF evaluates each
+   patient with a single fold trained on `80%` (`17-18` patients).
+
+Farag MF-6 shows the exact same structural jump (`0.683 -> 0.865`), and the
+effect reverses on INCART, where `S` prevalence drops to `1.12%` (`1,959` /
+`175,604`).
+
+### Zero-shot validation across 4 external databases (`F_dropped`)
+
+Comparing 3-seed means of `WaveSeq-Transformer` and `WaveSeq-MF-Transformer`
+(plus our 5-fold aligned Farag MF-6 ensemble, `mf6_5fold_damped`):
+
+| Database | Stride | Farag 5f aligned | `WaveSeq-Transformer` (3s) | `WaveSeq-MF-Transformer` (3s) | Key shift (`N->V` FP) |
+|----------|-------:|-----------------:|---------------------------:|------------------------------:|-----------------------|
+| INCART (`75` recs) | 1 | 0.783 (paper `0.812`) | 0.811 +/- 0.006 (`V-P 0.938`) | 0.802 +/- 0.007 (`V-P 0.957`) | `1,201 -> 816` (`-32%`) |
+| SVDB (`78` recs) | 1 | 0.645 | 0.656 +/- 0.008 | 0.649 +/- 0.016 | comparable |
+| QTDB | 1 | 0.504 | 0.670 +/- 0.033 | **0.702 +/- 0.034** (`+3.1` pp) | `1,355 -> 884` (`-35%`) |
+| EDB | 15 | 0.626 | 0.445 +/- 0.024 | **0.453 +/- 0.030** (`+0.7` pp) | comparable |
+
+Adding the MF branch reduces ventricular false alarms substantially on INCART
+(`-32%`, promoted `s42`: `0.791`, `V-P 0.962`, `N->V 688`) and QTDB (`-35%`,
+`+3.1` pp macro F1), while matching within `<0.9` pp on INCART and SVDB.
+
+### Re-distilled ONNX INT8 students (`WaveSeq-MF` teacher)
+
+On DS1 5-fold fold-aligned KD CV (`seed=42`, `alpha=0.5`, `T=2.0`), adding
+the in-model MF branch to `trf_med` beat the plain student cleanly: `med_mf`
+reached `norm 0.7943`, `s_ref 0.7598`, `maj_S 0.5373`, `DS1_combo 0.7325`
+(`nVFP 546`) vs `med_plain` `norm 0.7739`, `s_ref 0.7370`, `maj_S 0.5593`,
+`DS1_combo 0.7199` (`nVFP 527`). `tiny_mf` reached `norm 0.7769`,
+`s_ref 0.6816`, `maj_S 0.5228`, `DS1_combo 0.6975` (`nVFP 1,542`).
+
+After 100%-DS1 distillation, ONNX opset-18 FP32 export (`max_abs_diff <= 2.15e-6`),
+and dynamic INT8 quantization (`stride=15`):
+
+- **`trf_med_mf` (API default)**: `99,156` params, `243.3 KB` (`21.4x` smaller
+  than teacher `5,206.5 KB`), DS2 `F->V 0.905` (`0.986/0.815/0.915`,
+  `F_drop 0.917`, `AP-S 0.884`, `AP-V 0.959`, `N->V 249`), 1-thread CPU
+  `121.6 ms` (`46.4` prep + `74.1` neural, `26.1x` faster than teacher
+  `3,178.9 ms`), INCART `0.772` (`Acc 0.967`, `V-P 0.903`, `N->V 1,922`).
+- **`trf_tiny_mf` (Edge / ESP32-S3)**: `15,224` params, `79.8 KB`, DS2
+  `F->V 0.845` (`0.967/0.841/0.728`, `F_drop 0.850`, `AP-S 0.917`,
+  `AP-V 0.927`, `N->V 2,080`), 1-thread CPU `86.8 ms` (`47.7` prep + `36.0`
+  neural, `36.6x` faster), INCART `0.731` (`Acc 0.943`, `V-P 0.755`,
+  `N->V 5,900`).
+
+The distillation shift cost remains visible and honest: `trf_med_mf` loses
+`-1.9` pp vs the MF teacher on INCART (`N->V 688 -> 1,922`) and `trf_tiny_mf`
+loses `-6.0` pp (`N->V 688 -> 5,900`), confirming that compact single-model
+students trade some out-of-distribution precision for size and speed.
+
+## 15. Next step: physical hardware prototype (ESP32-S3 + AD8232)
 
 With model compression and PyTorch-free ONNX serving complete, the next phase
 targets real-time ECG acquisition on hardware: connecting an AD8232 front-end
