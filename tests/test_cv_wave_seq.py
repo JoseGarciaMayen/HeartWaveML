@@ -330,37 +330,61 @@ def test_run_wave_sequence_cv_with_matched_filter(tmp_path):
     csv_path = tmp_path / "rr_wave_mf_cv.csv"
     ds1_total = _write_synthetic_rr_wave_csv(csv_path, n_morph=3, sig_len=32)
     out_dir = tmp_path / "cv_mf"
-    summary = run_wave_sequence_cv(
-        "transformer",
-        interim_path=csv_path,
-        feature_mode="patient_rel_q80_clean",
-        wave_mode="raw",
-        window=5,
-        n_splits=3,
-        params={
-            "wave_dim": 16,
-            "tab_dim": 16,
-            "temporal_blocks": 2,
-            "num_heads": 4,
-            "ff_dim": 64,
-            "head_units": 16,
-            "epochs": 1,
-            "batch_size": 8,
-            "val_batch_size": 16,
-            "train_stride": 2,
-            "patience": 1,
-            "use_amp": False,
-            "use_matched_filter": True,
-        },
-        seed=5,
-        device="cpu",
-        save_dir=out_dir,
-        save_folds=True,
-        verbose=False,
-    )
+    with pytest.warns(UserWarning, match="3-class parent"):
+        summary = run_wave_sequence_cv(
+            "transformer",
+            interim_path=csv_path,
+            feature_mode="patient_rel_q80_clean",
+            wave_mode="raw",
+            window=5,
+            n_splits=3,
+            params={
+                "wave_dim": 16,
+                "tab_dim": 16,
+                "temporal_blocks": 2,
+                "num_heads": 4,
+                "ff_dim": 64,
+                "head_units": 16,
+                "epochs": 1,
+                "batch_size": 8,
+                "val_batch_size": 16,
+                "train_stride": 2,
+                "patience": 1,
+                "use_amp": False,
+                "use_matched_filter": True,
+            },
+            seed=5,
+            device="cpu",
+            save_dir=out_dir,
+            save_folds=True,
+            verbose=False,
+        )
     assert summary["n_oof"] == ds1_total
     ckpt = load_checkpoint(out_dir / "folds" / "fold_0.pt", device="cpu")
     assert ckpt["config"]["use_matched_filter"] is True
     assert ckpt["config"]["mf_channels"] == 11
     assert ckpt["config"]["mf_kernel_size"] == 32
     assert "mf_conv.weight" in ckpt["model_state_dict"]
+
+
+def test_run_wave_sequence_cv_rejects_invalid_mf_channels(tmp_path):
+    csv_path = tmp_path / "rr_wave_mf_bad.csv"
+    _write_synthetic_rr_wave_csv(csv_path, n_morph=3, sig_len=32)
+    with pytest.raises(ValueError, match="mf_channels=11"):
+        run_wave_sequence_cv(
+            "transformer",
+            interim_path=csv_path,
+            feature_mode="patient_rel_q80_clean",
+            wave_mode="raw",
+            window=5,
+            n_splits=3,
+            params={
+                "use_matched_filter": True,
+                "mf_channels": 6,
+                "epochs": 1,
+                "use_amp": False,
+            },
+            seed=5,
+            device="cpu",
+            verbose=False,
+        )

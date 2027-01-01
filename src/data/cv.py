@@ -416,13 +416,19 @@ _AAMI5_SYMBOLS: frozenset[str] = frozenset(
 def load_ds1_beat_subclasses(
     interim_path: str | Path | None = None,
     *,
-    combined_path: str | Path = "data/interim/mitbih_combined_records.csv",
+    combined_path: str | Path | None = None,
     raw_dir: str | Path = "data/raw/mit-bih-arrhythmia-database-1.0.0",
     records: np.ndarray | None = None,
 ) -> np.ndarray | None:
     """Load beat-aligned AAMI subclass symbols from DS1 .atr annotations, or None if unavailable."""
-    _ = interim_path
-    comb_p = Path(combined_path)
+    if combined_path is None:
+        comb_p = (
+            Path(interim_path).parent / "mitbih_combined_records.csv"
+            if interim_path is not None
+            else Path("data/interim/mitbih_combined_records.csv")
+        )
+    else:
+        comb_p = Path(combined_path)
     raw_p = Path(raw_dir)
     if not comb_p.is_file() or not raw_p.is_dir():
         return None

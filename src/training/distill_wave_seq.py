@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +34,7 @@ from src.models.engine import (
 )
 from src.models.factory import build_model, load_model
 from src.models.losses import class_weights_tensor
-from src.models.wave_seq import compute_inmodel_mf_templates
+from src.models.wave_seq import MF_SUBCLASSES_11, compute_inmodel_mf_templates
 from src.tracking import (
     clearml_log_metrics,
     clearml_log_params,
@@ -350,7 +351,13 @@ def run_distill_cv(
     s_burst_prob = float(cfg["s_burst_prob"])
     use_ref_or_burst = ref_drop_prob > 0.0 or ref_shift_prob > 0.0 or s_burst_prob > 0.0
     use_matched_filter = bool(cfg.get("use_matched_filter", False))
+    mf_channels = int(cfg.get("mf_channels", 11))
     mf_kernel_size = int(cfg.get("mf_kernel_size", 32))
+    if use_matched_filter and mf_channels != len(MF_SUBCLASSES_11):
+        raise ValueError(
+            f"Template-initialized matched filter requires mf_channels={len(MF_SUBCLASSES_11)}, "
+            f"got {mf_channels}."
+        )
 
     X_wave, X_tab, y, records, feature_cols = load_ds1_wave_dataset(
         interim_path, feature_mode=feature_mode, wave_mode=wave_mode
@@ -358,6 +365,13 @@ def run_distill_cv(
     ds1_subclasses = (
         load_ds1_beat_subclasses(interim_path, records=records) if use_matched_filter else None
     )
+    if use_matched_filter and ds1_subclasses is None:
+        warnings.warn(
+            "DS1 .atr subclass annotations unavailable; falling back to 3-class parent "
+            "matched-filter templates.",
+            UserWarning,
+            stacklevel=2,
+        )
     student_tab_mode = str(cfg.get("student_tab_mode", "all"))
     s_tab_idx = select_student_tab_indices(feature_cols, student_tab_mode)
     s_tab_idx_t = (
@@ -754,13 +768,26 @@ def train_full_ds1_student(
     seed_everything(seed)
 
     use_matched_filter = bool(cfg.get("use_matched_filter", False))
+    mf_channels = int(cfg.get("mf_channels", 11))
     mf_kernel_size = int(cfg.get("mf_kernel_size", 32))
+    if use_matched_filter and mf_channels != len(MF_SUBCLASSES_11):
+        raise ValueError(
+            f"Template-initialized matched filter requires mf_channels={len(MF_SUBCLASSES_11)}, "
+            f"got {mf_channels}."
+        )
     X_wave, X_tab, y, records, feature_cols = load_ds1_wave_dataset(
         interim_path, feature_mode=feature_mode, wave_mode=wave_mode
     )
     ds1_subclasses = (
         load_ds1_beat_subclasses(interim_path, records=records) if use_matched_filter else None
     )
+    if use_matched_filter and ds1_subclasses is None:
+        warnings.warn(
+            "DS1 .atr subclass annotations unavailable; falling back to 3-class parent "
+            "matched-filter templates.",
+            UserWarning,
+            stacklevel=2,
+        )
     student_tab_mode = str(cfg.get("student_tab_mode", "all"))
     s_tab_idx = select_student_tab_indices(feature_cols, student_tab_mode)
     s_tab_idx_t = (

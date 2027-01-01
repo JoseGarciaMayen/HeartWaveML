@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -28,7 +29,7 @@ from src.models.engine import (
 )
 from src.models.factory import build_model
 from src.models.losses import build_sequence_loss
-from src.models.wave_seq import compute_inmodel_mf_templates
+from src.models.wave_seq import MF_SUBCLASSES_11, compute_inmodel_mf_templates
 from src.tracking import (
     clearml_log_metrics,
     clearml_log_params,
@@ -131,6 +132,11 @@ def run_wave_sequence_cv(
     use_matched_filter = bool(cfg.get("use_matched_filter", False))
     mf_channels = int(cfg.get("mf_channels", 11))
     mf_kernel_size = int(cfg.get("mf_kernel_size", 32))
+    if use_matched_filter and mf_channels != len(MF_SUBCLASSES_11):
+        raise ValueError(
+            f"Template-initialized matched filter requires mf_channels={len(MF_SUBCLASSES_11)}, "
+            f"got {mf_channels}."
+        )
 
     use_seq_targets = loss_scope == "seq"
     use_amp = bool(cfg["use_amp"])
@@ -145,6 +151,13 @@ def run_wave_sequence_cv(
     ds1_subclasses = (
         load_ds1_beat_subclasses(interim_path, records=records) if use_matched_filter else None
     )
+    if use_matched_filter and ds1_subclasses is None:
+        warnings.warn(
+            "DS1 .atr subclass annotations unavailable; falling back to 3-class parent "
+            "matched-filter templates.",
+            UserWarning,
+            stacklevel=2,
+        )
     n_tab = int(X_tab.shape[1])
     in_channels = int(X_wave.shape[1])
     morph_rel_indices = [i for i, c in enumerate(feature_cols) if c.endswith("_rel")]
