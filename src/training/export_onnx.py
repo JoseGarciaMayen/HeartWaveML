@@ -274,6 +274,7 @@ def export_wave_seq_to_onnx(
         "wave_mode": str(extra.get("wave_mode", "raw")),
         "feature_cols": [str(c) for c in extra["feature_cols"]],
         "n_params": n_params,
+        "use_matched_filter": bool(cfg.get("use_matched_filter", False)),
         "quantization": "fp32",
         "opset_version": int(opset_version),
         "dynamo": used_dynamo,

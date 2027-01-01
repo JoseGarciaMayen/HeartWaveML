@@ -320,3 +320,33 @@ def test_predict_record_rejects_unsupported_artifacts(monkeypatch):
     )
     with pytest.raises(ValueError, match="Unsupported model_type"):
         predict_record(_synthetic_beats(n=2), model="modelCNNMLP.pt")
+
+
+def test_describe_model_detects_matched_filter_ensemble(tmp_path):
+    mf_dir = tmp_path / "mf_ensemble"
+    (mf_dir / "folds").mkdir(parents=True)
+    (mf_dir / "folds" / "fold_0.pt").write_bytes(b"pt")
+    (mf_dir / "cv_summary.json").write_text(
+        json.dumps({"window": 45, "params": {"use_matched_filter": True}})
+    )
+    mf_desc = predict_module.describe_model(str(mf_dir))
+    assert mf_desc["model_type"] == "WaveSeq-MF-Transformer (5-fold ensemble)"
+    assert mf_desc["window"] == 45
+
+    plain_dir = tmp_path / "plain_ensemble"
+    (plain_dir / "folds").mkdir(parents=True)
+    (plain_dir / "folds" / "fold_0.pt").write_bytes(b"pt")
+    (plain_dir / "cv_summary.json").write_text(
+        json.dumps({"window": 31, "params": {"use_matched_filter": False}})
+    )
+    plain_desc = predict_module.describe_model(str(plain_dir))
+    assert plain_desc["model_type"] == "WaveSeq-Transformer (5-fold ensemble)"
+    assert plain_desc["window"] == 31
+
+    no_summary_dir = tmp_path / "no_summary_ensemble"
+    (no_summary_dir / "folds").mkdir(parents=True)
+    (no_summary_dir / "folds" / "fold_0.pt").write_bytes(b"pt")
+    assert (
+        predict_module.describe_model(str(no_summary_dir))["model_type"]
+        == "WaveSeq-Transformer (5-fold ensemble)"
+    )

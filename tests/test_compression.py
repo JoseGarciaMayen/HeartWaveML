@@ -335,10 +335,12 @@ def test_onnx_export_and_int8_dyn_parity_for_matched_filter(tmp_path):
     fp32_dir = tmp_path / "onnx_fp32"
     meta = export_wave_seq_to_onnx(ckpt, fp32_dir, verify_atol=1e-4)
     assert meta["max_abs_diff"] < 1e-4
+    assert meta["use_matched_filter"] is True
 
     int8_dir = tmp_path / "onnx_int8_dyn"
     qmeta = quantize_onnx_dir(fp32_dir, int8_dir, mode="int8_dyn")
     assert qmeta["quantization"] == "int8_dyn"
+    assert qmeta["use_matched_filter"] is True
 
     runner_fp32 = OnnxWaveSeqRunner(fp32_dir, intra_op_threads=1)
     runner_int8 = OnnxWaveSeqRunner(int8_dir, intra_op_threads=1)
