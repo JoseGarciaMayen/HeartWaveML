@@ -1,7 +1,7 @@
 # Project Journey - decisions, mistakes, and lessons learned
 
-This is a running log of how HeartWaveML got to its current state: what we
-tried, what broke, what we fixed, and why. `README.md` shows the project as
+This is a running log of how HeartWaveML got to its current state: what I
+tried, what broke, what I fixed, and why. `README.md` shows the project as
 it is today; this file explains how it got there.
 
 ## 1. The starting point: an honest benchmark
@@ -9,7 +9,7 @@ it is today; this file explains how it got there.
 The first real decision was about evaluation, not modeling. ECG datasets are
 easy to over-report on if you split beats randomly, because beats from the
 same patient end up in both train and test, and the model can partly
-memorize a patient's own heartbeat shape. We used the standard **inter-patient
+memorize a patient's own heartbeat shape. I used the standard **inter-patient
 split** (de Chazal DS1/DS2) instead: every patient's beats stay entirely in
 one set. This gives lower numbers than a random split, but they are honest - they tell you how the model does on a patient it has never seen. This
 choice shaped everything that came after: a model that looks great on a
@@ -39,7 +39,7 @@ context to reason over (rather than classifying one isolated beat) is what
 consistently helped the hardest class, S, since it's diagnosed by rhythm
 across beats rather than the shape of any single one.
 
-## 4. Bugs found along the way (and what they taught us)
+## 4. Bugs found along the way (and what they taught me)
 
 ### Butterworth filter leaking into feature columns
 
@@ -221,7 +221,7 @@ without PyTorch (`requirements_api.txt`), while `HEARTWAVEML_MODEL_PATH` or
 ## 13. Cross-database validation on INCART (and the cost of distillation)
 
 To test generalization beyond MIT-BIH without retraining or tuning thresholds,
-we added a reproducible zero-shot evaluation script
+I added a reproducible zero-shot evaluation script
 (`src/training/eval_incart.py`) for the St Petersburg INCART 12-lead Arrhythmia
 Database (`75` records, Lead II resampled `257 Hz -> 360 Hz`, `175,604` `N/S/V`
 beats with `219` `F` and `6` `Q` dropped to match Farag's 3-class protocol;
@@ -229,7 +229,7 @@ remapping `F -> V` gives `175,823` beats with Macro F1 within `0.03` pp):
 
 - **Comparable zero-shot performance vs Farag (2023) Table 6**: although
   Farag MF-6 reports higher MIT-BIH DS2 scores (`0.922` vs `0.855` F-dropped
-  for our 5-fold teacher), on unseen INCART recordings our teacher reaches
+  for the 5-fold teacher), on unseen INCART recordings the teacher reaches
   `0.804` Macro F1 (`0.972` accuracy, `F1-N = 0.987`, `F1-S = 0.493`,
   `F1-V = 0.933`), within `<0.8` pp of Farag (`0.812` Macro F1, `0.972`
   accuracy, `SVEB F1 = 0.552`), even though Farag used DS2 for validation and
@@ -254,7 +254,7 @@ remapping `F -> V` gives `175,823` beats with Macro F1 within `0.03` pp):
 
 ## 14. In-model matched filters and multi-seed DS1 discipline
 
-Inspired by Farag (2023), we asked whether lightweight matched-filter (MF)
+Inspired by Farag (2023), I tested whether lightweight matched-filter (MF)
 priors could strengthen `WaveSeq-Transformer` without adopting Farag's full
 architecture or losing inter-patient robustness.
 
@@ -262,7 +262,7 @@ architecture or losing inter-patient robustness.
 
 Tying back to the early seed-luck lesson in Section 2, evaluating a single
 seed on a small minority class (`944` `S` beats in DS1) rewards variance as
-much as real gains. We extended `src/training/stress_ds1.py` with `--group`
+much as real gains. I extended `src/training/stress_ds1.py` with `--group`
 (`mean +/- std` across seeds) and weighted the composite DS1 score as:
 
 ```text
@@ -276,14 +276,22 @@ both containing ventricular `V` beats) carry `80%` of the weight, while the
 synthetic `1,319`-beat `majority_s` set (`70%` `S` / `30%` `N`, zero `V`
 beats) serves as a `20%` anti-collapse guardrail paired with ventricular
 false-alarm guardrails (`norm_V_FP`, `maj_VFP`). Re-scoring the earlier
-hardening ladder stays completely consistent: `patient_rel` (`0.661`) <
-`q80 + ref_drop` (`0.714`) < `WaveSeq-Transformer` 3-run mean (`0.720 +/- 0.014`,
-`s42=0.741`) < `WaveSeq-MF-Transformer` 6-run mean (`0.729 +/- 0.016`,
-`s42=0.744`).
+hardening ladder stays completely consistent:
+
+| DS1 5-fold OOF Variant | Normal F1-macro | Stress `s_ref` F1 | Stress `maj_S` F1-NS | `DS1_combo` (50/30/20) | `nVFP` / `maj_VFP` |
+|------------------------|----------------:|------------------:|---------------------:|-----------------------:|-------------------:|
+| WaveSeq-Trf W=45 (`patient_rel`) | 0.835 | 0.629 | 0.276 | 0.661 | - |
+| WaveSeq-Trf W=45 (`q80` + `ref_drop`) | 0.809 | 0.750 | 0.424 | 0.714 | - |
+| WaveSeq-TCN W=31 (`q80_clean` + `s_burst`) | 0.738 | 0.739 | 0.562 | 0.703 | - |
+| WaveSeq-BiLSTM W=31 (`q80_clean` + `s_burst`) | 0.751 | 0.673 | 0.598 | 0.697 | - |
+| Farag (2023) MF-6 (5-fold aligned) | 0.683 | 0.692 | 0.429 | 0.635 | 872 / 215 |
+| WaveSeq-Transformer (3 seeds) | 0.766 +/- 0.018 | 0.738 +/- 0.017 | 0.581 +/- 0.017 | 0.720 +/- 0.014 | 443 / 75 |
+| **WaveSeq-MF-Transformer (6 runs)** | **0.792 +/- 0.009** | **0.760 +/- 0.034** | **0.525 +/- 0.032** | **0.729 +/- 0.016** | 474 / **69** |
+| WaveSeq-MF-Transformer (promoted `seed=42`) | 0.804 | 0.771 | 0.553 | 0.744 | 248 / 73 |
 
 ### What Farag (2023) brings: the 11 AAMI subclass templates
 
-Instead of replacing our Transformer or adding noisy external channels, we
+Instead of replacing the Transformer or adding noisy external channels, I
 added a minimal optional matched-filter branch (`use_matched_filter=True` in
 `src/models/wave_seq.py`) inside `WaveSeqNet.encode_beats`:
 
@@ -303,7 +311,7 @@ added a minimal optional matched-filter branch (`use_matched_filter=True` in
 
 All architecture screening stayed strictly on DS1 (5-fold OOF + stress). Farag's
 full models suffered heavily on `stress_majority_s` and ventricular false
-alarms, so we kept only the trainable MF prior:
+alarms, so I kept only the trainable MF prior:
 
 | DS1 Candidate | norm F1 | `s_ref` F1 | `maj_S` F1-NS | `DS1_combo` (50/30/20) | `nVFP` | `maj_VFP` | DS2 `F->V` / `F_drop` (ref) |
 |---------------|--------:|-----------:|--------------:|-----------------------:|-------:|----------:|-----------------------------:|
@@ -320,7 +328,7 @@ worse than `seed=42` `WaveSeq-MF` at `248`).
 
 ### Honest 6-run multi-seed comparison
 
-We ran two independent 3-seed batches (`seeds 42, 43, 44`) of
+I ran two independent 3-seed batches (`seeds 42, 43, 44`) of
 `WaveSeq-MF-Transformer` on DS1 only (initial validation scripts and the
 integrated `src/training/cv_wave_seq.py` pipeline) and report all 6 runs
 together so no favorable run is cherry-picked:
@@ -367,7 +375,7 @@ effect reverses on INCART, where `S` prevalence drops to `1.12%` (`1,959` /
 ### Zero-shot validation across 4 external databases (`F_dropped`)
 
 Comparing 3-seed means of `WaveSeq-Transformer` and `WaveSeq-MF-Transformer`
-(plus our 5-fold aligned Farag MF-6 ensemble, `mf6_5fold_damped`):
+(plus a 5-fold aligned Farag MF-6 ensemble, `mf6_5fold_damped`):
 
 | Database | Stride | Farag 5f aligned | `WaveSeq-Transformer` (3s) | `WaveSeq-MF-Transformer` (3s) | Key shift (`N->V` FP) |
 |----------|-------:|-----------------:|---------------------------:|------------------------------:|-----------------------|
