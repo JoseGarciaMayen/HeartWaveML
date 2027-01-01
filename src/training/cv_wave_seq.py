@@ -7,7 +7,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from src.data.cv import iter_wave_sequence_folds, load_ds1_wave_dataset
+from src.data.cv import (
+    iter_wave_sequence_folds,
+    load_ds1_beat_subclasses,
+    load_ds1_wave_dataset,
+)
 from src.data.patient_features import (
     TEMPLATE_FEATURE_NAMES,
     VALID_PATIENT_FEATURE_MODES,
@@ -24,6 +28,7 @@ from src.models.engine import (
 )
 from src.models.factory import build_model
 from src.models.losses import build_sequence_loss
+from src.models.wave_seq import compute_inmodel_mf_templates
 from src.tracking import (
     clearml_log_metrics,
     clearml_log_params,
@@ -65,6 +70,9 @@ DEFAULT_WAVE_SEQ_CONFIG: dict[str, int | float | str | bool] = {
     "ref_drop_prob": 0.0,
     "ref_shift_prob": 0.0,
     "s_burst_prob": 0.0,
+    "use_matched_filter": False,
+    "mf_channels": 11,
+    "mf_kernel_size": 32,
 }
 
 
@@ -120,6 +128,9 @@ def run_wave_sequence_cv(
     ref_shift_prob = float(cfg["ref_shift_prob"])
     s_burst_prob = float(cfg["s_burst_prob"])
     use_ref_or_burst = ref_drop_prob > 0.0 or ref_shift_prob > 0.0 or s_burst_prob > 0.0
+    use_matched_filter = bool(cfg.get("use_matched_filter", False))
+    mf_channels = int(cfg.get("mf_channels", 11))
+    mf_kernel_size = int(cfg.get("mf_kernel_size", 32))
 
     use_seq_targets = loss_scope == "seq"
     use_amp = bool(cfg["use_amp"])
@@ -130,6 +141,9 @@ def run_wave_sequence_cv(
 
     X_wave, X_tab, y, records, feature_cols = load_ds1_wave_dataset(
         interim_path, feature_mode=feature_mode, wave_mode=wave_mode
+    )
+    ds1_subclasses = (
+        load_ds1_beat_subclasses(interim_path, records=records) if use_matched_filter else None
     )
     n_tab = int(X_tab.shape[1])
     in_channels = int(X_wave.shape[1])
@@ -172,6 +186,39 @@ def run_wave_sequence_cv(
             seed_everything(fold_seed)
 
             assert fold.scaler is not None
+            model_config = {
+                "n_tab": n_tab,
+                "in_channels": in_channels,
+                "wave_dim": int(cfg["wave_dim"]),
+                "tab_dim": int(cfg["tab_dim"]),
+                "temporal_type": temporal_type,
+                "temporal_blocks": int(cfg["temporal_blocks"]),
+                "kernel_size": int(cfg["kernel_size"]),
+                "num_heads": int(cfg["num_heads"]),
+                "ff_dim": int(cfg["ff_dim"]),
+                "dropout": float(cfg["dropout"]),
+                "num_classes": 3,
+                "head_units": int(cfg["head_units"]),
+                "max_len": max(512, int(window)),
+            }
+            if use_matched_filter:
+                model_config["use_matched_filter"] = True
+                model_config["mf_channels"] = mf_channels
+                model_config["mf_kernel_size"] = mf_kernel_size
+            model = build_model("wave_seq", model_config).to(target_device)
+            if use_matched_filter:
+                assert fold.train_indices is not None
+                tr_subs = None if ds1_subclasses is None else ds1_subclasses[fold.train_indices]
+                templates = compute_inmodel_mf_templates(
+                    fold.X_train_wave,
+                    fold.y_train,
+                    tr_subs,
+                    kernel_size=mf_kernel_size,
+                )
+                model.init_mf_templates(templates)
+
+            # Reset RNG before loaders and training so batch/dropout order is invariant to model init.
+            seed_everything(fold_seed)
             train_loader = WaveSeqBatchLoader(
                 fold.X_train_wave,
                 fold.X_train_tab,
@@ -204,23 +251,6 @@ def run_wave_sequence_cv(
                 use_seq_targets=use_seq_targets,
                 stride=1,
             )
-
-            model_config = {
-                "n_tab": n_tab,
-                "in_channels": in_channels,
-                "wave_dim": int(cfg["wave_dim"]),
-                "tab_dim": int(cfg["tab_dim"]),
-                "temporal_type": temporal_type,
-                "temporal_blocks": int(cfg["temporal_blocks"]),
-                "kernel_size": int(cfg["kernel_size"]),
-                "num_heads": int(cfg["num_heads"]),
-                "ff_dim": int(cfg["ff_dim"]),
-                "dropout": float(cfg["dropout"]),
-                "num_classes": 3,
-                "head_units": int(cfg["head_units"]),
-                "max_len": max(512, int(window)),
-            }
-            model = build_model("wave_seq", model_config)
             loss_fn = build_sequence_loss(
                 str(cfg["loss"]),
                 fold.y_train,
@@ -427,6 +457,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ref-drop-prob", type=float, default=None)
     parser.add_argument("--ref-shift-prob", type=float, default=None)
     parser.add_argument("--s-burst-prob", type=float, default=None)
+    parser.add_argument(
+        "--matched-filter",
+        dest="use_matched_filter",
+        action="store_true",
+        default=None,
+    )
+    parser.add_argument(
+        "--no-matched-filter",
+        dest="use_matched_filter",
+        action="store_false",
+    )
     parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default=None)
@@ -462,6 +503,7 @@ def main(argv: list[str] | None = None) -> dict:
         "ref_drop_prob": args.ref_drop_prob,
         "ref_shift_prob": args.ref_shift_prob,
         "s_burst_prob": args.s_burst_prob,
+        "use_matched_filter": args.use_matched_filter,
     }
     params = {k: v for k, v in overrides.items() if v is not None}
     if args.no_amp:

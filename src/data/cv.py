@@ -277,6 +277,7 @@ class WaveSequenceFold:
     val_beat_records: np.ndarray
     scaler: StandardScaler | None = None
     train_beat_records: np.ndarray | None = None
+    train_indices: np.ndarray | None = None
 
 
 def build_record_window_indices(records: np.ndarray, window: int) -> np.ndarray:
@@ -403,4 +404,70 @@ def iter_wave_sequence_folds(
             val_beat_records=va_recs,
             scaler=scaler,
             train_beat_records=tr_recs,
+            train_indices=tr_idx,
         )
+
+
+_AAMI5_SYMBOLS: frozenset[str] = frozenset(
+    {"N", "·", "L", "R", "e", "j", "A", "a", "J", "S", "V", "E", "F", "/", "f", "Q"}
+)
+
+
+def load_ds1_beat_subclasses(
+    interim_path: str | Path | None = None,
+    *,
+    combined_path: str | Path = "data/interim/mitbih_combined_records.csv",
+    raw_dir: str | Path = "data/raw/mit-bih-arrhythmia-database-1.0.0",
+    records: np.ndarray | None = None,
+) -> np.ndarray | None:
+    """Load beat-aligned AAMI subclass symbols from DS1 .atr annotations, or None if unavailable."""
+    _ = interim_path
+    comb_p = Path(combined_path)
+    raw_p = Path(raw_dir)
+    if not comb_p.is_file() or not raw_p.is_dir():
+        return None
+
+    comb = pd.read_csv(comb_p, usecols=["record", "beat_center", "class"])
+    comb_rec = comb["record"].astype(str)
+    mask = (comb["class"] != 4) & comb_rec.isin(DS1_RECORDS)
+    comb_sub = comb.loc[mask].reset_index(drop=True)
+    rec_arr = comb_sub["record"].astype(str).to_numpy(dtype=str)
+    bc_arr = comb_sub["beat_center"].to_numpy(dtype=np.int64)
+
+    if records is not None:
+        ref_recs = np.asarray(records, dtype=str)
+        if len(rec_arr) != len(ref_recs) or not np.array_equal(rec_arr, ref_recs):
+            return None
+
+    import wfdb
+
+    n = len(rec_arr)
+    subs = np.empty(n, dtype="U2")
+    matched = 0
+    for rec in pd.unique(rec_arr):
+        rec_s = str(rec)
+        rec_path = raw_p / rec_s
+        if not rec_path.with_suffix(".atr").is_file():
+            return None
+        ann = wfdb.rdann(str(rec_path), "atr")
+        pos_to_sym: dict[int, str] = {}
+        for sample, sym in zip(ann.sample, ann.symbol, strict=True):
+            if sym in _AAMI5_SYMBOLS:
+                pos_to_sym[int(sample)] = "N" if sym == "·" else str(sym)
+
+        row_idxs = np.flatnonzero(rec_arr == rec_s)
+        for ri in row_idxs:
+            bc = int(bc_arr[ri])
+            sym_hit = pos_to_sym.get(bc)
+            if sym_hit is None:
+                for delta in (-1, 1, -2, 2):
+                    if (bc + delta) in pos_to_sym:
+                        sym_hit = pos_to_sym[bc + delta]
+                        break
+            if sym_hit is None:
+                raise AssertionError(f"Unmatched beat_center={bc} in DS1 record {rec_s}.")
+            subs[ri] = sym_hit
+            matched += 1
+
+    assert matched == n, f"Matched {matched}/{n} DS1 subclass annotations."
+    return subs

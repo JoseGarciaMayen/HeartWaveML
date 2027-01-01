@@ -41,6 +41,7 @@ wave_seq:
   ref_drop_prob: 0.1
   ref_shift_prob: 0.05
   s_burst_prob: 0.15
+  use_matched_filter: true
 
 serving:
   model_path: "src/saved_models/wave_seq_trf_med_onnx"
