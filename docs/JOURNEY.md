@@ -160,7 +160,7 @@ normal + stress comparisons (`0.790` normal OOF, `0.749` `stress_s_ref` with
 ## 11. Where things stand
 
 At this milestone, the promoted production model was **WaveSeq-Transformer (W=45, 5-fold)** (later superseded by WaveSeq-MF-Transformer in Section 14),
-which reaches **`f1_macro = 0.844`** on the locked DS2 inter-patient test
+which reaches **`f1_macro = 0.844`** on the held-out DS2 inter-patient test
 set (`F1-N = 0.980`, `F1-S = 0.674`, `F1-V = 0.878`, Accuracy `0.962`,
 `AP-S = 0.765`, `AP-V = 0.941`), surpassing the project's `0.80` target.
 In post-selection DS2 reference runs, the sibling 5-fold WaveSeq architectures
@@ -204,12 +204,12 @@ lightweight API serving and future microcontroller deployment:
 - **Selected artifacts (DS1-driven)**:
   - **`trf_med` ONNX `int8_dyn` (`s=15`, API default)**: `98,419` params,
     `238.9 KB` (`21.7x` smaller), DS1 OOF `0.780`, `stress_s_ref` `0.775` (vs
-    teacher `0.749`), `maj_S` `V_FP` `66` (vs `133`). Locked DS2 `f1_macro`
+    teacher `0.749`), `maj_S` `V_FP` `66` (vs `133`). Held-out DS2 `f1_macro`
     `0.848` (`N=0.977`, `S=0.727`, `V=0.840`), `132.9 ms` 1-thread CPU
     (`25.7x` faster).
   - **`trf_tiny` ONNX `int8_dyn` (`s=15`, Edge / ESP32-S3)**: `14,663` params,
     `75.7 KB` (`~15 KB` raw INT8 weights), DS1 OOF `0.753`, `stress_s_ref`
-    `0.715`, `maj_S` `V_FP` `196`. Locked DS2 `f1_macro` `0.858` (`N=0.977`,
+    `0.715`, `maj_S` `V_FP` `196`. Held-out DS2 `f1_macro` `0.858` (`N=0.977`,
     `S=0.764`, `V=0.831`), `81.7 ms` 1-thread CPU (`41.7x` faster).
 
 Both ONNX INT8 models are tracked in DVC alongside the original 5-fold PyTorch
@@ -349,7 +349,7 @@ closely. Across all 6 runs, `WaveSeq-MF-Transformer` improves DS1 OOF by
 `+2.6` pp with `2.1x` lower variance, improves `s_ref` by `+2.2` pp, trades
 `-5.7` pp on synthetic `maj_S` (still far above Farag's `0.429`), improves
 `DS1_combo` (`0.729` vs `0.720`), lowers `maj_VFP` (`69` vs `75`), and lifts
-locked DS2 `F->V` by **`+11.5` pp** (`6/6` runs beat the best baseline `0.844`).
+held-out DS2 `F->V` by **`+11.5` pp** (`6/6` runs beat the best baseline `0.844`).
 The promoted `seed=42` teacher achieves DS2 `F->V 0.9186` (`N=0.988`, `S=0.879`,
 `V=0.890`, Acc `0.976`, S P/R `0.863/0.894`, V P/R `0.877/0.902`, AP-S `0.915`,
 AP-V `0.942`, `N->V 393`) and `F_drop 0.9314`.

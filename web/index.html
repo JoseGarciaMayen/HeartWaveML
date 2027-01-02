@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 
 <head>
   <meta charset="UTF-8" />
@@ -321,7 +321,10 @@ Every beat pasted here gets classified using a sliding 45-beat window around it 
   </div>
 
   <script>
-    const API_URL = window.API_URL || "http://localhost:8000";
+    const isLocalHost = ["localhost", "127.0.0.1", ""].includes(window.location.hostname);
+    const API_URL =
+      window.API_URL ||
+      (isLocalHost ? "http://localhost:8000" : "https://heartwaveml.onrender.com");
     const BEAT_LENGTH = 187;
     const MAX_BEATS = 5000; // must match MAX_BEATS in src/api.py
 

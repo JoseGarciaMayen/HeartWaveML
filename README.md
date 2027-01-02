@@ -53,11 +53,11 @@ All scores use the strict **inter-patient DS1/DS2 split** (see [Evaluation metho
 
 </div>
 
-**WaveSeq-MF-Transformer** (`1,057,340` params, DS2 Acc `0.976`, AP-S `0.915`, AP-V `0.942`) pairs a trainable 11-template matched-filter branch with raw 2-channel beat waveforms (`WaveEncoder1D`) and 61 patient-relative features in a 2-block pre-norm Transformer. Model selection ran strictly on DS1 using multi-seed 5-fold CV and stress tests (`50/30/20` weighted `DS1_combo`: 6-run mean `0.729 +/- 0.016`, promoted `seed=42` `0.804` OOF). See [`docs/JOURNEY.md` Section 14](docs/JOURNEY.md#14-in-model-matched-filters-and-multi-seed-ds1-discipline) for the full DS1 stress table, 11-template derivation, rejected ablations, and why `F1-S` prevalence (`1.85%` DS1 vs `3.70%` DS2) plus 5-fold ensembling drives the DS1-to-DS2 jump.
+**WaveSeq-MF-Transformer** (`1,057,340` params, DS2 Acc `0.976`, AP-S `0.915`, AP-V `0.942`) pairs a trainable 11-template matched-filter branch with raw 2-channel beat waveforms (`WaveEncoder1D`) and 61 patient-relative features in a 2-block pre-norm Transformer. Model selection ran strictly on DS1 using multi-seed 5-fold CV and stress tests (`50/30/20` weighted `DS1_combo`: 6-run mean `0.729 +/- 0.016`, DS2 6-run mean `0.903 +/- 0.022`; promoted `seed=42` `0.804` OOF / `0.919` DS2). See [`docs/JOURNEY.md` Section 14](docs/JOURNEY.md#14-in-model-matched-filters-and-multi-seed-ds1-discipline) for the full DS1 stress table, 11-template derivation, rejected ablations, and why `F1-S` prevalence (`1.85%` DS1 vs `3.70%` DS2) plus 5-fold ensembling drives the DS1-to-DS2 jump.
 
 ### Model Compression & Serving
 
-The 5-fold teacher was distilled on DS1 into single-model students, exported to ONNX (`opset 18`) with an embedded `StandardScaler`, quantized to dynamic INT8 (`int8_dyn`), and served with strided tiling (`stride=15`) plus vectorized NumPy preprocessing. See [`docs/JOURNEY.md`](docs/JOURNEY.md#re-distilled-onnx-int8-students-waveseq-mf-teacher) for DS1 student ablations and rejected candidates (`tcn_small`, RR-only).
+The 5-fold teacher was distilled on DS1 into single-model students, exported to ONNX (`opset 18`) with an embedded `StandardScaler`, quantized to dynamic INT8 (`int8_dyn`, linear `MatMul`/`Gemm` ops), and served with strided tiling (`stride=15`) plus vectorized NumPy preprocessing. See [`docs/JOURNEY.md`](docs/JOURNEY.md#re-distilled-onnx-int8-students-waveseq-mf-teacher) for DS1 student ablations and rejected candidates (`tcn_small`, RR-only).
 
 | Variant | Role | Params | Size | DS1 OOF | DS2 F1-macro (N/S/V) | AP-S / AP-V | 1-thread CPU (prep + neural) | Speedup |
 |---------|------|-------:|-----:|--------:|----------------------|-------------|-----------------------------:|--------:|
@@ -90,7 +90,7 @@ Reproduce with: `python -m src.training.eval_incart`
 
 ## Evaluation methodology
 
-The dataset is split **patient-wise** (the inter-patient paradigm): all heartbeats from a given record (patient) are assigned to a single set, following the de Chazal DS1/DS2 partition enforced in `split_data` (`src/data/splitter.py`). Model development uses balanced 5-fold patient-wise GroupKFold CV on DS1 (`src/data/cv.py`) and DS1 out-of-fold stress validation (`src/training/stress_ds1.py`), keeping DS2 strictly locked for final test evaluation (`src/training/eval_ds2.py` and `src/evaluate.py`).
+The dataset is split **patient-wise** (the inter-patient paradigm): all heartbeats from a given record (patient) are assigned to a single set, following the de Chazal DS1/DS2 partition enforced in `split_data` (`src/data/splitter.py`). Model training, scaling, and architecture screening run exclusively on DS1 using balanced 5-fold patient-wise GroupKFold CV (`src/data/cv.py`) and DS1 out-of-fold stress validation (`src/training/stress_ds1.py`), keeping DS2 strictly out of training and fitting as a held-out inter-patient benchmark (`src/training/eval_ds2.py` and `src/evaluate.py`). True zero-shot cross-database generalization is additionally verified on completely untouched external databases (INCART, SVDB, QTDB, EDB).
 
 This prevents **inter-patient data leakage**, where random per-beat splits let models memorize patient morphology and report overly optimistic metrics.
 
